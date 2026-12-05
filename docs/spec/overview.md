@@ -1,0 +1,197 @@
+# Artifact Registry — Requirements
+
+## Overview
+
+A personal registry for publishing and sharing static web artifacts (HTML pages and small static bundles), similar in spirit to Claude artifacts.
+
+- **Owner / publisher**: exactly one person (the administrator).
+- **Viewers**: any number of people. Public artifacts are viewable without signing in.
+- **Artifacts are static**: no server-side code. Artifacts run entirely in the viewer's browser and do not communicate with anything outside their own bundle.
+
+## Architecture (vendor-neutral)
+
+Vendor selection is deferred. The design assumes three abstract components:
+
+| Component | Role |
+|---|---|
+| Serverless runtime | Serves the viewer pages, the artifact content, the admin UI and the API. No always-on server. |
+| Metadata database | Artifacts, versions, visibility, timestamps, credentials. |
+| Object storage | Artifact files, one immutable directory per version. |
+
+Git is not used.
+
+### Requirements for the eventual vendor
+
+- Serve the viewer pages, artifact content, admin UI and API from a single domain.
+- Set arbitrary response headers (CSP, CORS) per path.
+- Cache at the edge and purge the cache on demand.
+- Point-in-time recovery for the database.
+
+## Artifacts
+
+### Format
+
+- An artifact is a **bundle**: an `index.html` plus any number of supporting files (CSS, JS, JSON, images, fonts, text).
+- A single HTML file is stored as a bundle containing only `index.html`.
+- The first version of the admin UI supports registering single HTML files only (paste or upload). Multi-file bundles are supported by the storage format and the API from the start.
+
+### Storage layout
+
+```
+<artifact-id>/<version>/index.html
+<artifact-id>/<version>/assets/...
+```
+
+- An existing version's files are never overwritten.
+- No deduplication of identical files across versions (may be added later via a per-version file manifest).
+
+### Artifact IDs
+
+- Random and unguessable, because a public artifact is reachable by anyone who knows its URL.
+
+### Limits
+
+| Item | Limit |
+|---|---|
+| Size per file | 10 MB |
+| Size per version (whole bundle) | 25 MB |
+| Files per version | 200 |
+| Artifacts / versions | Unlimited (monitor total storage) |
+| File types | Allowlist: HTML, CSS, JS, JSON, images (PNG, JPEG, GIF, WebP, SVG), fonts (e.g. WOFF2), plain text. Content-Type is set by the registry. Unknown types are rejected at registration. |
+
+### Metadata
+
+| Field | Scope | Notes |
+|---|---|---|
+| Title | Artifact | Required. Defaults to the HTML `<title>`. |
+| Description | Artifact | Optional. |
+| Version note | Version | Optional. What changed. |
+| Created / updated at | Artifact and version | Recorded automatically. |
+
+Not included: thumbnails, tags, categories.
+
+## Versioning
+
+- Versions are numbered sequentially per artifact (1, 2, 3, …) by the registry.
+- A version is immutable once registered.
+- A new version becomes the latest version immediately (no drafts). Review happens before registration, in the admin UI preview.
+- Deleting a version leaves a gap in the numbering; numbers are never reused.
+
+## URLs and serving
+
+| Path | Purpose |
+|---|---|
+| `/artifact/<id>` | Viewer page ("shell"). Shows the latest version. This is the only URL that is shared. |
+| `/raw/<id>/<version>/...` | Artifact content. Loaded by the shell in an iframe. Not shared directly. |
+
+- Viewers can switch to past versions from a selector in the shell page. The URL does not change.
+- There is no gallery or listing of artifacts.
+
+### Viewer page (shell)
+
+Shows:
+
+- Title
+- Version selector (version number, date, version note)
+- The artifact (iframe)
+
+Does not show: author name, view counts, a link to the admin UI.
+
+### Link previews (OGP)
+
+- **Public**: title and description.
+- **Private**: a generic title only, so nothing about the artifact leaks to link-preview crawlers.
+
+## Artifact sandbox and security
+
+The admin session and the registry API live on the same domain as the artifact content, so the content must be isolated.
+
+### Isolation
+
+- `/raw/` responses carry `Content-Security-Policy: sandbox ...` **without** `allow-same-origin`. Artifacts therefore run in an opaque origin even when the raw URL is opened directly, and cannot read the registry's cookies or storage.
+- The shell also embeds the content with `<iframe sandbox>` using the same permissions.
+- `/raw/` responses send `Access-Control-Allow-Origin: *`, so module scripts and in-bundle fetches work from the opaque origin.
+- The admin session cookie is `SameSite=Strict`.
+
+### Permitted and forbidden behavior
+
+| Behavior | Policy |
+|---|---|
+| JavaScript execution | Allowed |
+| Reading files in its own bundle (e.g. `fetch("./data.json")`) | Allowed (`connect-src` limited to `/raw/<id>/<version>/`) |
+| Network requests to anything outside its own bundle (`fetch`, XHR, WebSocket, EventSource, `sendBeacon`) | **Forbidden** |
+| Loading external scripts, styles, fonts, images, media (including CDNs) | **Forbidden**; everything must be in the bundle |
+| Form submission | Allowed (so `submit` events handled in JS keep working; forms cannot reach external hosts anyway) |
+| Opening new tabs / windows | Allowed |
+| Modal dialogs (`alert`, `confirm`) | Allowed |
+| Downloads | Allowed |
+| Navigating the top-level page | **Forbidden** |
+| Same-origin access | **Forbidden** |
+| Browser storage (localStorage, sessionStorage, IndexedDB, cookies) | Unavailable (consequence of the opaque origin) |
+| Camera, microphone, geolocation | **Forbidden** |
+| Being embedded in other sites | **Forbidden** (`frame-ancestors 'self'` on both the shell and `/raw/`) |
+
+### Registration-time checks
+
+- Detect references to external URLs (scripts, styles, images, fonts, fetch targets, form actions) and warn that they will not load.
+- The admin UI preview renders with exactly the same CSP and sandbox as production.
+
+## Visibility
+
+- Visibility is set **per artifact** (not per version).
+- New artifacts are **private** by default.
+- **Private**: only the administrator can view it.
+- **Public**: anyone with the URL can view it, including all past versions.
+- Switching from public to private makes the artifact unavailable immediately and purges cached content. Copies already held by viewers cannot be revoked.
+
+## Deletion
+
+| Target | Behavior |
+|---|---|
+| Artifact | Soft delete (trash). Hidden from viewers even if public. Restorable for 30 days, then permanently deleted. |
+| Version | Permanent and immediate (intended for removing leaked secrets). Cache is purged. The number is not reused. Deleting the latest version makes the previous one the latest. Deleting the last remaining version is not allowed; delete the artifact instead. |
+
+## Authentication
+
+- One administrator.
+- **Daily sign-in**: passkeys (WebAuthn). Multiple passkeys can be registered (e.g. laptop and phone).
+- **Bootstrap and recovery**: OIDC sign-in with an external identity provider. Used to register the first passkey and to register a new one after losing a device.
+- The administrator is identified by the OIDC `iss` + `sub` pair, not by email address.
+- The identity provider account should have its own multi-factor authentication, since the recovery path is an entry point.
+- The same session is used to view private artifacts.
+
+## Publishing paths
+
+| Path | Status |
+|---|---|
+| Admin UI | First implementation |
+| HTTP API with API tokens (CLI, CI) | In the design; implemented later. The admin UI is built as a client of this API. |
+| MCP server (Claude and other agents) | Later, as a thin wrapper over the API |
+
+API tokens:
+
+- Scoped permissions (e.g. create and update, but not delete or make public).
+- Mandatory expiry.
+- Revocable at any time.
+
+Operations allowed **only from the admin UI** (signed in with a passkey):
+
+- Making an artifact public
+- Deleting artifacts and versions
+
+## Backup and export
+
+- **Backup**: rely on the storage and database services' own features (snapshots, replication, point-in-time recovery). Object storage is never overwritten, so data is only lost through explicit deletion.
+- **Export**: per-artifact download from the admin UI as a zip containing all versions and the metadata as JSON. The zip layout matches the storage layout (`<id>/<version>/...`) so it can serve as a migration path.
+- Bulk export of all artifacts is deferred (it can exceed serverless execution limits; implement as an asynchronous job if needed).
+
+## Deferred decisions
+
+| Topic | Notes |
+|---|---|
+| Browser storage for artifacts | If needed, move content serving to a separate origin (e.g. a subdomain). Shared URLs stay valid because only `/artifact/<id>` is shared. |
+| Version-pinned URLs (`/artifact/<id>/v/<n>`) | Can be added without breaking existing URLs. |
+| External network access and CDNs | If needed, relax via an allowlist. Loosening does not break existing artifacts. |
+| Whether API tokens may add versions to public artifacts | Decide when the API is implemented. |
+| Cloud vendor and OIDC identity provider | See the vendor requirements above. |
+| Not yet discussed | Logging and monitoring, artifact ID format and length, in-browser HTML editing in the admin UI. |
