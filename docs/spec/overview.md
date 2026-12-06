@@ -136,6 +136,7 @@ The admin session and the registry API live on the same domain as the artifact c
 ### Registration-time checks
 
 - The admin UI preview renders with exactly the same CSP and sandbox as production. It is the only check of how an artifact behaves before registration.
+
 ## Visibility
 
 - Visibility is set **per artifact** (not per version).
