@@ -79,7 +79,15 @@ A pending version ([Guarantees the implementation must keep](platform.md#guarant
 
 - **Local**: `npm run db:migrate:local` runs `wrangler d1 migrations apply DB --local` and applies the unapplied migrations to the local database used by `wrangler dev` ([wrangler d1 commands](https://developers.cloudflare.com/workers/wrangler/commands/d1/)). In the development container: `docker compose run --rm app npm run db:migrate:local`.
 - **Tests and CI**: `npm test` reads `migrations/` with `readD1Migrations` in `vitest.config.ts`, passes them to the Workers runtime as the test-only binding `TEST_MIGRATIONS`, and applies them with `applyD1Migrations` in the setup file `test/apply-migrations.ts` ([Test APIs](https://developers.cloudflare.com/workers/testing/vitest-integration/test-apis/)). `applyD1Migrations` applies only migrations not yet recorded, so the setup file can run more than once. The CI workflow runs `npm test`, so every migration is applied in CI and the schema tests run against it.
-- **Remote**: `wrangler.jsonc` has no `database_id`. Neither the local database nor the tests need one. The ID is added when the remote database is provisioned.
+- **Remote**: `npm run db:migrate:remote` runs `wrangler d1 migrations apply DB --remote` and applies the unapplied migrations to the remote database. The `deploy` job of the CI workflow runs it before deploying the Worker ([Deployment pipeline](deployment.md#deployment-pipeline)). `wrangler.jsonc` has no `database_id`; wrangler looks the database up by `database_name` ([What is kept out of the repository](deployment.md#what-is-kept-out-of-the-repository)).
+
+Rules for migration files:
+
+- **A migration must not break the Worker deployed at the time.** Migrations are applied before the new Worker is deployed, and if the deploy fails after the migrations, the old Worker keeps running on the new schema. A column is dropped or renamed only after a Worker that does not depend on it has been deployed, in a later change.
+- **A migration applied to the remote database is never deleted or changed.** wrangler compares the file names in `migrations/` with the names in `d1_migrations` and applies only those not recorded. The changes of a deleted file stay in the remote database, and changed SQL under an applied name is never run there. The tests apply only `migrations/`, so they cannot detect this mismatch.
+  - A migration that failed or was never applied is not recorded, so it can be fixed or deleted. A failed migration is rolled back together with its record. Keeping a failed file and adding a new one makes every deploy fail on the old file first.
+  - To undo a schema change, add a new migration that reverses it. It follows the rule above as well.
+  - When a commit that contains a migration file is reverted, the migration file is kept and only the Worker code is reverted.
 
 ## Point-in-time recovery
 
@@ -101,5 +109,5 @@ Restoring D1 with Time Travel makes version numbers allocated after the restore 
 | Timestamps are Unix milliseconds with no column defaults. | Integer comparison is enough for the trash retention. A default would need an SQL time function whose availability depends on D1's SQLite version. |
 | All tables are `STRICT`, with CHECK constraints for the artifact ID format, the visibility values and the number ranges. | D1 recommends `STRICT` tables. The checks keep rows with malformed IDs or unknown visibility values out of the database. Whether an empty title is allowed is left to registration-time validation. |
 | No indexes beyond the primary keys. | Full scans are cheap at the [assumed scale](platform.md#assumed-scale). An index can be added with a migration. |
-| `wrangler.jsonc` has no `database_id`. | The local database and the tests do not need it, and a placeholder ID would point a deploy at a database that does not exist. |
-| CI applies migrations through `npm test`, with no separate migration step in the workflow. | The tests apply the same `migrations/` files to D1 in the Workers runtime before running against the schema, so a broken migration fails CI. |
+| `wrangler.jsonc` has no `database_id`. | The local database and the tests do not use it, and wrangler resolves the remote database by `database_name`, so the ID is kept out of the public repository. |
+| CI checks migrations through `npm test`, and the `deploy` job applies them to the remote database on pushes to `main`. | The tests apply the same `migrations/` files to D1 in the Workers runtime before running against the schema, so a broken migration fails CI before it reaches the remote database. Applying them in the `deploy` job, before the Worker is deployed, keeps the remote schema in step with the deployed code. |
