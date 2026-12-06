@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   type BundleFile,
   type FileBody,
+  getFile,
+  listVersionFiles,
   storeVersion,
 } from "../../src/storage/bundles";
 import { randomArtifactId } from "../helpers";
@@ -35,6 +37,23 @@ async function listKeys(prefix: string): Promise<string[]> {
 
 async function readText(key: string): Promise<string | undefined> {
   return (await env.BUCKET.get(key))?.text();
+}
+
+/** Puts objects directly, bypassing storeVersion, a hundred at a time. */
+async function putObjects(keys: readonly string[]): Promise<void> {
+  for (let i = 0; i < keys.length; i += 100) {
+    await Promise.all(
+      keys.slice(i, i + 100).map((key) => env.BUCKET.put(key, "x")),
+    );
+  }
+}
+
+/** Keys of count files under a version directory, in key order. */
+function fileKeys(id: string, version: number, count: number): string[] {
+  return Array.from(
+    { length: count },
+    (_, i) => `${id}/${version}/f${String(i).padStart(4, "0")}.txt`,
+  );
 }
 
 const INDEX: BundleFile = { path: "index.html", body: "<p>v1</p>" };
@@ -229,5 +248,105 @@ describe("storeVersion", () => {
     }
     expect(await listKeys(`${id}/`)).toEqual([]);
     expect(await env.BUCKET.head(`${id}/1`)).toBeNull();
+  });
+});
+
+describe("getFile", () => {
+  it("保存したファイルの本文、サイズ、ETag、Content-Type を返す", async () => {
+    const id = randomArtifactId();
+    await storeVersion(env.BUCKET, id, 1, [INDEX]);
+    const file = await getFile(env.BUCKET, id, 1, "index.html");
+    const head = await env.BUCKET.head(`${id}/1/index.html`);
+    expect(file).not.toBeNull();
+    expect(await new Response(file?.body).text()).toBe("<p>v1</p>");
+    expect(file?.size).toBe(9);
+    expect(file?.httpEtag).toBe(head?.httpEtag);
+    expect(file?.contentType).toBe("text/html; charset=utf-8");
+  });
+
+  it("Content-Type は保存されたメタデータではなくパスから決める", async () => {
+    const id = randomArtifactId();
+    await env.BUCKET.put(`${id}/1/index.html`, "<p>plain</p>", {
+      httpMetadata: { contentType: "text/plain" },
+    });
+    const file = await getFile(env.BUCKET, id, 1, "index.html");
+    expect(file?.contentType).toBe("text/html; charset=utf-8");
+    expect(await new Response(file?.body).text()).toBe("<p>plain</p>");
+  });
+
+  it("存在しないパス、版、artifact では null を返す", async () => {
+    const id = randomArtifactId();
+    await storeVersion(env.BUCKET, id, 1, [INDEX]);
+    expect(await getFile(env.BUCKET, id, 1, "missing.html")).toBeNull();
+    expect(await getFile(env.BUCKET, id, 2, "index.html")).toBeNull();
+    expect(
+      await getFile(env.BUCKET, randomArtifactId(), 1, "index.html"),
+    ).toBeNull();
+  });
+
+  it("引数が不正なときは null を返す", async () => {
+    const id = randomArtifactId();
+    // Objects at keys that only malformed arguments would address.
+    await env.BUCKET.put(`${id}/1/a/../index.html`, "x");
+    await env.BUCKET.put(`${id}/1/a.exe`, "x");
+    await env.BUCKET.put(`${id}/1.5/index.html`, "x");
+    await env.BUCKET.put(`${id}/0/index.html`, "x");
+    await env.BUCKET.put(`${id.toUpperCase()}/1/index.html`, "x");
+    expect(
+      await getFile(env.BUCKET, id.toUpperCase(), 1, "index.html"),
+    ).toBeNull();
+    expect(await getFile(env.BUCKET, id, 0, "index.html")).toBeNull();
+    expect(await getFile(env.BUCKET, id, 1.5, "index.html")).toBeNull();
+    expect(await getFile(env.BUCKET, id, 1, "a/../index.html")).toBeNull();
+    expect(await getFile(env.BUCKET, id, 1, "a.exe")).toBeNull();
+  });
+
+  it("版 1 のファイルを版 10 として返さない", async () => {
+    const id = randomArtifactId();
+    await storeVersion(env.BUCKET, id, 1, [INDEX]);
+    expect(await getFile(env.BUCKET, id, 10, "index.html")).toBeNull();
+  });
+});
+
+describe("listVersionFiles", () => {
+  it("版のファイルのパスとサイズを返し、版マーカーと他の版のファイルを含まない", async () => {
+    const id = randomArtifactId();
+    await storeVersion(env.BUCKET, id, 1, [
+      INDEX,
+      { path: "assets/app.js", body: "x" },
+    ]);
+    await storeVersion(env.BUCKET, id, 10, [
+      { path: "index.html", body: "<p>v10</p>" },
+    ]);
+    expect(await listVersionFiles(env.BUCKET, id, 1)).toEqual([
+      { path: "assets/app.js", size: 1 },
+      { path: "index.html", size: 9 },
+    ]);
+  });
+
+  it("ファイルのない版とファイル削除済みの版では空を返す", async () => {
+    const id = randomArtifactId();
+    await storeVersion(env.BUCKET, id, 1, [INDEX]);
+    await env.BUCKET.delete(`${id}/1/index.html`);
+    expect(await listVersionFiles(env.BUCKET, id, 1)).toEqual([]);
+    expect(await listVersionFiles(env.BUCKET, id, 2)).toEqual([]);
+  });
+
+  it("1,000 件を超えるファイルをすべて返す", async () => {
+    const id = randomArtifactId();
+    const keys = fileKeys(id, 1, 1001);
+    await putObjects(keys);
+    const files = await listVersionFiles(env.BUCKET, id, 1);
+    expect(files.map((file) => `${id}/1/${file.path}`)).toEqual(keys);
+    expect(files.every((file) => file.size === 1)).toBe(true);
+  });
+
+  it("引数が不正なときは TypeError を投げる", async () => {
+    await expect(listVersionFiles(env.BUCKET, "", 1)).rejects.toThrow(
+      TypeError,
+    );
+    await expect(
+      listVersionFiles(env.BUCKET, randomArtifactId(), 0),
+    ).rejects.toThrow(TypeError);
   });
 });

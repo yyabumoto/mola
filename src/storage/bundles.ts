@@ -118,3 +118,78 @@ export async function storeVersion(
   }
   return { ok: true };
 }
+
+export interface StoredFile {
+  body: ReadableStream;
+  size: number;
+  httpEtag: string;
+  /** From contentTypeFor(path), never from the stored metadata. */
+  contentType: string;
+}
+
+/** Reads a file. Returns null when it does not exist or any argument is malformed. */
+export async function getFile(
+  bucket: R2Bucket,
+  artifactId: string,
+  version: number,
+  path: string,
+): Promise<StoredFile | null> {
+  if (
+    !isValidArtifactId(artifactId) ||
+    !isValidVersion(version) ||
+    !isValidFilePath(path)
+  ) {
+    return null;
+  }
+  const contentType = contentTypeFor(path);
+  if (contentType === null) {
+    return null;
+  }
+  const object = await bucket.get(
+    `${versionPrefix(artifactId, version)}${path}`,
+  );
+  if (object === null) {
+    return null;
+  }
+  return {
+    body: object.body,
+    size: object.size,
+    httpEtag: object.httpEtag,
+    contentType,
+  };
+}
+
+export interface FileEntry {
+  path: string;
+  size: number;
+}
+
+/** Every object under the prefix, in key order. */
+async function listAll(bucket: R2Bucket, prefix: string): Promise<R2Object[]> {
+  const objects: R2Object[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await bucket.list({ prefix, cursor });
+    objects.push(...page.objects);
+    if (!page.truncated) {
+      return objects;
+    }
+    cursor = page.cursor;
+  }
+}
+
+/** Lists every file of a version, in key order. Empty when the version has no files. */
+export async function listVersionFiles(
+  bucket: R2Bucket,
+  artifactId: string,
+  version: number,
+): Promise<FileEntry[]> {
+  assertArtifactId(artifactId);
+  assertVersion(version);
+  const prefix = versionPrefix(artifactId, version);
+  const objects = await listAll(bucket, prefix);
+  return objects.map((object) => ({
+    path: object.key.slice(prefix.length),
+    size: object.size,
+  }));
+}
