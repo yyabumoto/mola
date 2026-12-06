@@ -2,6 +2,8 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import {
   type BundleFile,
+  deleteArtifactFiles,
+  deleteVersionFiles,
   type FileBody,
   getFile,
   listVersionFiles,
@@ -54,6 +56,33 @@ function fileKeys(id: string, version: number, count: number): string[] {
     { length: count },
     (_, i) => `${id}/${version}/f${String(i).padStart(4, "0")}.txt`,
   );
+}
+
+/**
+ * env.BUCKET that records each list result and delete call, and throws on the
+ * delete call numbered failOnDelete.
+ */
+function recordingBucket(failOnDelete?: number) {
+  const events: ("list:truncated" | "list:complete" | "delete")[] = [];
+  const deleted: string[][] = [];
+  const bucket = wrapBucket({
+    list: async (options) => {
+      const page = await env.BUCKET.list(options);
+      events.push(page.truncated ? "list:truncated" : "list:complete");
+      return page;
+    },
+    delete: async (keys) => {
+      events.push("delete");
+      if (
+        events.filter((event) => event === "delete").length === failOnDelete
+      ) {
+        throw new Error("injected failure");
+      }
+      deleted.push(typeof keys === "string" ? [keys] : keys);
+      await env.BUCKET.delete(keys);
+    },
+  });
+  return { bucket, events, deleted };
 }
 
 const INDEX: BundleFile = { path: "index.html", body: "<p>v1</p>" };
@@ -348,5 +377,219 @@ describe("listVersionFiles", () => {
     await expect(
       listVersionFiles(env.BUCKET, randomArtifactId(), 0),
     ).rejects.toThrow(TypeError);
+  });
+});
+
+/** Puts the version markers and count files for each version. */
+async function seedVersions(
+  id: string,
+  versions: readonly number[],
+  count: number,
+): Promise<string[]> {
+  const files = versions.flatMap((version) => fileKeys(id, version, count));
+  await putObjects([
+    ...versions.map((version) => `${id}/${version}`),
+    ...files,
+  ]);
+  return files;
+}
+
+function isMarker(id: string, key: string): boolean {
+  return !key.slice(id.length + 1).includes("/");
+}
+
+describe("deleteVersionFiles", () => {
+  it("版のファイルをすべて消し、版マーカーは残す", async () => {
+    const id = randomArtifactId();
+    await storeVersion(env.BUCKET, id, 1, [
+      INDEX,
+      { path: "assets/app.js", body: "x" },
+    ]);
+    await deleteVersionFiles(env.BUCKET, id, 1);
+    expect(await listKeys(`${id}/`)).toEqual([`${id}/1`]);
+  });
+
+  it("他の版と他の artifact のオブジェクトは残す", async () => {
+    const id = randomArtifactId();
+    const other = randomArtifactId();
+    await storeVersion(env.BUCKET, id, 1, [INDEX]);
+    await storeVersion(env.BUCKET, id, 10, [INDEX]);
+    await storeVersion(env.BUCKET, other, 1, [INDEX]);
+    await deleteVersionFiles(env.BUCKET, id, 1);
+    expect(await listKeys(`${id}/`)).toEqual([
+      `${id}/1`,
+      `${id}/10`,
+      `${id}/10/index.html`,
+    ]);
+    expect(await listKeys(`${other}/`)).toEqual([
+      `${other}/1`,
+      `${other}/1/index.html`,
+    ]);
+  });
+
+  it("2 回呼んでも例外にならない", async () => {
+    const id = randomArtifactId();
+    await storeVersion(env.BUCKET, id, 1, [INDEX]);
+    await deleteVersionFiles(env.BUCKET, id, 1);
+    await deleteVersionFiles(env.BUCKET, id, 1);
+    expect(await listKeys(`${id}/`)).toEqual([`${id}/1`]);
+  });
+
+  it("1,000 件を超えるファイルを、1 回に 1,000 件以下ずつすべて消す", async () => {
+    const id = randomArtifactId();
+    const files = await seedVersions(id, [1], 1001);
+    const { bucket, deleted } = recordingBucket();
+    await deleteVersionFiles(bucket, id, 1);
+    expect(await listKeys(`${id}/`)).toEqual([`${id}/1`]);
+    expect(deleted.every((keys) => keys.length <= 1000)).toBe(true);
+    expect(deleted.flat()).toEqual(files);
+  });
+
+  it("列挙をすべて終えてから消す", async () => {
+    const id = randomArtifactId();
+    await seedVersions(id, [1], 1001);
+    const { bucket, events } = recordingBucket();
+    await deleteVersionFiles(bucket, id, 1);
+    expect(events).toEqual([
+      "list:truncated",
+      "list:complete",
+      "delete",
+      "delete",
+    ]);
+  });
+
+  it("削除が途中で失敗しても、再実行で残りを消せる", async () => {
+    const id = randomArtifactId();
+    await seedVersions(id, [1], 1001);
+    const { bucket } = recordingBucket(2);
+    await expect(deleteVersionFiles(bucket, id, 1)).rejects.toThrow(
+      "injected failure",
+    );
+    expect(await listKeys(`${id}/1/`)).toHaveLength(1);
+    await deleteVersionFiles(env.BUCKET, id, 1);
+    expect(await listKeys(`${id}/`)).toEqual([`${id}/1`]);
+  });
+
+  it("引数が不正なときは TypeError を投げ、何も消さない", async () => {
+    const id = randomArtifactId();
+    await storeVersion(env.BUCKET, id, 1, [INDEX]);
+    for (const [artifactId, version] of [
+      ["", 1],
+      [id.toUpperCase(), 1],
+      [id, 0],
+      [id, 1.5],
+      [id, Number.NaN],
+    ] as const) {
+      await expect(
+        deleteVersionFiles(env.BUCKET, artifactId, version),
+      ).rejects.toThrow(TypeError);
+    }
+    expect(await listKeys(`${id}/`)).toEqual([`${id}/1`, `${id}/1/index.html`]);
+  });
+});
+
+describe("deleteArtifactFiles", () => {
+  it("artifact のすべての版のファイルと版マーカーを消す", async () => {
+    const id = randomArtifactId();
+    await storeVersion(env.BUCKET, id, 1, [INDEX]);
+    await storeVersion(env.BUCKET, id, 2, [
+      INDEX,
+      { path: "assets/app.js", body: "x" },
+    ]);
+    await deleteVersionFiles(env.BUCKET, id, 1);
+    await deleteArtifactFiles(env.BUCKET, id);
+    expect(await listKeys(`${id}/`)).toEqual([]);
+  });
+
+  it("他の artifact のオブジェクトは残す", async () => {
+    const id = randomArtifactId();
+    const other = randomArtifactId();
+    await storeVersion(env.BUCKET, id, 1, [INDEX]);
+    await storeVersion(env.BUCKET, other, 1, [INDEX]);
+    await deleteArtifactFiles(env.BUCKET, id);
+    expect(await listKeys(`${other}/`)).toEqual([
+      `${other}/1`,
+      `${other}/1/index.html`,
+    ]);
+  });
+
+  it("2 回呼んでも例外にならない", async () => {
+    const id = randomArtifactId();
+    await storeVersion(env.BUCKET, id, 1, [INDEX]);
+    await deleteArtifactFiles(env.BUCKET, id);
+    await deleteArtifactFiles(env.BUCKET, id);
+    expect(await listKeys(`${id}/`)).toEqual([]);
+  });
+
+  it("削除が途中で失敗しても、再実行で残りを消せる", async () => {
+    const id = randomArtifactId();
+    await storeVersion(env.BUCKET, id, 1, [INDEX]);
+    await storeVersion(env.BUCKET, id, 2, [INDEX]);
+    const { bucket } = recordingBucket(2);
+    await expect(deleteArtifactFiles(bucket, id)).rejects.toThrow(
+      "injected failure",
+    );
+    expect(await listKeys(`${id}/`)).toEqual([`${id}/1`, `${id}/2`]);
+    await deleteArtifactFiles(env.BUCKET, id);
+    expect(await listKeys(`${id}/`)).toEqual([]);
+  });
+
+  it("版マーカーはすべてのファイルを消した後で消す", async () => {
+    const id = randomArtifactId();
+    await seedVersions(id, [1, 2], 600);
+    const { bucket, deleted } = recordingBucket();
+    await deleteArtifactFiles(bucket, id);
+    const order = deleted.flat();
+    const lastFile = order.findLastIndex((key) => !isMarker(id, key));
+    const firstMarker = order.findIndex((key) => isMarker(id, key));
+    expect(order).toHaveLength(1202);
+    expect(lastFile).toBeLessThan(firstMarker);
+    expect(deleted.every((keys) => keys.length <= 1000)).toBe(true);
+    expect(await listKeys(`${id}/`)).toEqual([]);
+  });
+
+  it("列挙をすべて終えてから消す", async () => {
+    const id = randomArtifactId();
+    await seedVersions(id, [1], 1001);
+    const { bucket, events } = recordingBucket();
+    await deleteArtifactFiles(bucket, id);
+    expect(events).toEqual([
+      "list:truncated",
+      "list:complete",
+      "delete",
+      "delete",
+      "delete",
+    ]);
+  });
+
+  it("ファイルの削除の途中で失敗した後も、ファイルが残っている版の版マーカーは残り、その版には保存できない", async () => {
+    const id = randomArtifactId();
+    await seedVersions(id, [1, 2, 3], 600);
+    const { bucket } = recordingBucket(2);
+    await expect(deleteArtifactFiles(bucket, id)).rejects.toThrow(
+      "injected failure",
+    );
+    // The first call deleted the first 1,000 files: all of version 1 and
+    // part of version 2.
+    expect(await listKeys(`${id}/1/`)).toEqual([]);
+    for (const version of [2, 3]) {
+      expect(await listKeys(`${id}/${version}/`)).not.toEqual([]);
+      expect(await env.BUCKET.head(`${id}/${version}`)).not.toBeNull();
+      expect(await storeVersion(env.BUCKET, id, version, [INDEX])).toEqual({
+        ok: false,
+        reason: "version-exists",
+      });
+    }
+  });
+
+  it("不正な artifact ID では TypeError を投げ、何も消さない", async () => {
+    const id = randomArtifactId();
+    await storeVersion(env.BUCKET, id, 1, [INDEX]);
+    for (const artifactId of ["", id.toUpperCase(), id.slice(1)]) {
+      await expect(deleteArtifactFiles(env.BUCKET, artifactId)).rejects.toThrow(
+        TypeError,
+      );
+    }
+    expect(await listKeys(`${id}/`)).toEqual([`${id}/1`, `${id}/1/index.html`]);
   });
 });

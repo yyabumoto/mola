@@ -193,3 +193,55 @@ export async function listVersionFiles(
     size: object.size,
   }));
 }
+
+// R2 delete() accepts at most 1,000 keys per call.
+const DELETE_BATCH = 1000;
+
+// Callers list every key before deleting any, because how R2 treats a list
+// cursor that points past deleted keys is not documented.
+async function deleteKeys(
+  bucket: R2Bucket,
+  keys: readonly string[],
+): Promise<void> {
+  for (let i = 0; i < keys.length; i += DELETE_BATCH) {
+    await bucket.delete(keys.slice(i, i + DELETE_BATCH));
+  }
+}
+
+/** Deletes every file of a version and keeps its version marker. Safe to call again. */
+export async function deleteVersionFiles(
+  bucket: R2Bucket,
+  artifactId: string,
+  version: number,
+): Promise<void> {
+  assertArtifactId(artifactId);
+  assertVersion(version);
+  const objects = await listAll(bucket, versionPrefix(artifactId, version));
+  await deleteKeys(
+    bucket,
+    objects.map((object) => object.key),
+  );
+}
+
+/**
+ * Deletes every object of an artifact, including version markers. Markers are
+ * deleted only after every file has been deleted. Safe to call again.
+ */
+export async function deleteArtifactFiles(
+  bucket: R2Bucket,
+  artifactId: string,
+): Promise<void> {
+  assertArtifactId(artifactId);
+  const prefix = `${artifactId}/`;
+  const objects = await listAll(bucket, prefix);
+  const files: string[] = [];
+  const markers: string[] = [];
+  for (const { key } of objects) {
+    (key.includes("/", prefix.length) ? files : markers).push(key);
+  }
+  // A version that still has files keeps its marker even if this fails part
+  // way, so storeVersion cannot take the number again and add files next to
+  // them.
+  await deleteKeys(bucket, files);
+  await deleteKeys(bucket, markers);
+}
