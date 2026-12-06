@@ -1,0 +1,14 @@
+services:
+  app:
+    build:
+      context: docker
+    init: true
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - node_modules:/workspace/node_modules
+      - npm-cache:/home/node/.npm
+
+volumes:
+  node_modules:
+  npm-cache:
