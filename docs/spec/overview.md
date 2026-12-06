@@ -135,8 +135,7 @@ The admin session and the registry API live on the same domain as the artifact c
 
 ### Registration-time checks
 
-- Detect references to external URLs (scripts, styles, images, fonts, fetch targets, form actions) and warn that they will not load.
-- The admin UI preview renders with exactly the same CSP and sandbox as production.
+- The admin UI preview renders with exactly the same CSP and sandbox as production. It is the only check of how an artifact behaves before registration.
 
 ## Visibility
 
