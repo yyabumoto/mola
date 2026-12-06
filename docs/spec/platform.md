@@ -1,0 +1,126 @@
+# Artifact Registry — Platform
+
+This document records the cloud vendor chosen for the registry, the reasons, and what the choice means for the implementation. The vendor-neutral requirements are in [overview.md](overview.md). Vendor-specific content is kept in this document. overview.md holds only a reference to this document and short vendor-dependent notes (in Architecture, Backup and export, and Deferred decisions). When the registry moves to another vendor, this document is rewritten and those notes in overview.md are updated; the requirements in overview.md stay as they are.
+
+## Decision
+
+The registry runs on Cloudflare. The first three components are those in [Architecture](overview.md#architecture-vendor-neutral) in overview.md.
+
+| Component | Cloudflare service |
+|---|---|
+| Serverless runtime | Workers (one Worker serves every path) |
+| Metadata database | D1 |
+| Object storage | R2 |
+| Edge cache | Workers Cache |
+| Scheduled jobs (permanent deletion after 30 days) | Cron Triggers |
+
+- **Plan**: start on Workers Free. Move to Workers Paid (USD 5 per month) when a request or a scheduled run exceeds the Workers Free CPU time limit (10 ms per invocation). Moving to Workers Paid is a plan change and needs no code change.
+- **Domain**: for now the registry is served from `<worker-name>.<account-subdomain>.workers.dev`, with no custom domain. Persistent sharing with other people is not planned yet and the registry is not yet in production use, so the cost and work of a custom domain are not needed. A custom domain is acquired before persistent sharing with other people begins (see [Deferred decisions](overview.md#deferred-decisions) in overview.md).
+
+## Reasons
+
+### Priorities
+
+1. Lowest cost and largest free tier come first.
+2. At similar cost, AWS and GCP are preferred because the administrator is familiar with them.
+
+### Assumed scale
+
+Costs and limits were checked against this scale:
+
+| Item | Assumption |
+|---|---|
+| Artifacts | 300 |
+| Versions in total | 1,000 (5 MB on average) |
+| Object storage used | 5 GB |
+| New versions | 100 versions (2,000 files) per month |
+| Viewer requests (shell, `/raw/`, API) | 50,000 per month |
+| Egress to viewers | 10 GB per month |
+| Metadata database size | Under 100 MB |
+| Scheduled deletion job | Once a day |
+| Cache purges | About 50 per month |
+
+The cache hit ratio was assumed to be 0%, so every request reaches the runtime.
+
+### Candidates and estimated monthly cost
+
+Costs exclude tax and domain fees.
+
+| Candidate | Services | Monthly cost | Requirements |
+|---|---|---|---|
+| Cloudflare, Workers Free | Workers, D1, R2, Workers Cache, Cron Triggers | USD 0 | Expected to meet all. Whether every request fits in 10 ms of CPU time is an estimate, not yet measured. |
+| AWS | Lambda function URLs, DynamoDB, S3, CloudFront, EventBridge Scheduler | About USD 0.2 (about USD 0.7 with a Route 53 hosted zone) | Expected to meet all |
+| Cloudflare, Workers Paid | Same as Workers Free | USD 5 | Meets all |
+| GCP with Firebase Hosting | Cloud Run, Firestore, Cloud Storage, Firebase Hosting CDN, Cloud Scheduler | About USD 0 | Does not meet on-demand cache purge |
+| GCP with Cloud CDN | Cloud Run, Firestore, Cloud Storage, Cloud CDN behind a global external Application Load Balancer, Cloud Scheduler | USD 18.3 or more | Expected to meet all |
+
+Why Cloudflare on Workers Free:
+
+- **Cost**: USD 0 at the assumed scale, with no domain fee while serving from `*.workers.dev`. R2 includes 10 GB-month of storage and charges nothing for egress ([R2 pricing](https://developers.cloudflare.com/r2/pricing/)), so cost grows slowly as storage and viewing grow. Workers Free allows 100,000 requests per day ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/)); static assets are free and unlimited, and D1 stays within its free allowance ([Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/)).
+- **Simplicity**: one Worker serves the viewer pages, `/raw/`, the admin UI and the API, and runs the scheduled job. Checking visibility before the edge cache (see [Guarantees](#guarantees-the-implementation-must-keep)) needs no separate mechanism. D1 Time Travel provides point-in-time recovery with no setup and no extra cost.
+- **Fit with the Workers Free limits**: uploads (direct to R2) and zip export (built in the browser) do not run on the Worker's CPU time. The remaining work is expected to fit in 10 ms of CPU time per invocation.
+
+Why not the other candidates:
+
+- **AWS**: costs more than Cloudflare on Workers Free and is more complex. Lambda accepts at most 6 MB per synchronous request ([Lambda quotas](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html)). PUT and POST to a Lambda function URL behind CloudFront origin access control need an `x-amz-content-sha256` header ([CloudFront and Lambda function URLs](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-lambda.html)). Making content unavailable immediately needs a separate check in front of the cache (CloudFront Functions and KeyValueStore).
+- **Cloudflare on Workers Paid**: costs USD 5 per month from the start. Kept as the upgrade path.
+- **GCP with Cloud CDN**: the load balancer forwarding rule alone costs more than USD 18 per month.
+- **GCP with Firebase Hosting**: Firebase Hosting has no documented way to purge the cache per path ([Firebase Hosting cache](https://firebase.google.com/docs/hosting/manage-cache)).
+
+Combinations of other providers (for example Vercel, Netlify and Supabase) were not evaluated. Cloudflare meets every requirement from a single vendor at no cost, and a combination would put the database at a separate vendor, adding another place to manage point-in-time recovery and billing.
+
+## How the platform requirements are met
+
+These are the [platform requirements](overview.md#platform-requirements) in overview.md.
+
+| Requirement | How it is met |
+|---|---|
+| Single domain | One Worker handles every path on one host. The admin UI's static files are served as static assets of the same Worker. File uploads from the admin UI go directly to R2 through presigned URLs on the R2 endpoint host ([R2 presigned URLs](https://developers.cloudflare.com/r2/api/s3/presigned-urls/)); the requirement covers serving, and this transfer path is used only by the administrator. |
+| Per-path response headers | The Worker sets response headers in code. Static assets get per-path headers from a `_headers` file ([static asset headers](https://developers.cloudflare.com/workers/static-assets/headers/)). |
+| Edge cache and on-demand purge | Workers Cache is available on all plans, including on `*.workers.dev`, and can purge by cache tag, path prefix or everything ([Workers Cache](https://developers.cloudflare.com/workers/cache/), [purge](https://developers.cloudflare.com/workers/cache/purge/)). |
+| Point-in-time recovery for the database | D1 Time Travel is always on and restores to any minute within 7 days on Workers Free (30 days on Workers Paid) at no extra cost ([D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)). R2 is not restored with it; see [Constraints](#point-in-time-recovery-and-object-storage). |
+
+## Guarantees the implementation must keep
+
+- **Checks come before the cache.** For every request to `/artifact/` and `/raw/`, the artifact's visibility, whether it is deleted, and whether the version exists are checked before any cached content is used. This makes content unavailable immediately after it is made private or deleted ([Visibility](overview.md#visibility), [Deletion](overview.md#deletion)), without waiting for the cache purge to complete.
+- **The shell is not cached at the edge.** `/artifact/<id>` is generated for every request with `Cache-Control: no-store`, so its title, version list and link preview stop being served as soon as the artifact becomes unavailable.
+- **Pending versions are served only to the administrator's preview.** A pending version is a version whose files are in object storage but whose registration has not completed. It is served only to requests that carry a short-lived token issued after the administrator's session is verified, with the same CSP, sandbox and `frame-ancestors` as production `/raw/` responses and with `Cache-Control: private, no-store`. Requests without such a token treat a pending version as if it does not exist. The preview is served from the registry because a CSP `sandbox` cannot be set in a `<meta>` element ([CSP sandbox](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/sandbox)), and `srcdoc` or `blob:` iframes inherit the admin UI's policy instead of the production one ([CSP Level 3](https://www.w3.org/TR/CSP3/#html-integration)).
+
+## Constraints
+
+### Workers Free limits
+
+- CPU time is limited to 10 ms per request and per Cron Trigger run. Time spent waiting on the network or databases does not count. Exceeding the limit returns Error 1102 ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/)).
+- Requests are limited to 100,000 per day. Exceeding the limit returns Error 1027 ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/)). This is well above the assumed scale, but a sudden spike in viewing can stop the registry for the rest of that day.
+
+### Point-in-time recovery and object storage
+
+D1 Time Travel restores the database in place ([D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)). R2 has neither bucket versioning (PutBucketVersioning is not implemented; [R2 S3 API compatibility](https://developers.cloudflare.com/r2/api/s3/api/)) nor snapshots, so the database and object storage are restored separately. Restoring D1 to time T leaves it inconsistent with R2 and can break these requirements in overview.md:
+
+| Inconsistency | Requirement at risk |
+|---|---|
+| Versions registered after T disappear from D1 while their files remain in R2 | [Backup](overview.md#backup-and-export): "data is only lost through explicit deletion" |
+| Version numbers used after T become unused again in D1 | [Versioning](overview.md#versioning): "numbers are never reused" |
+| Changes to private or moves to the trash after T are undone, so the artifact becomes viewable again | [Visibility](overview.md#visibility) |
+
+Keeping these requirements after a restore needs a record in R2 that is independent of D1 and is reconciled with D1 after the restore.
+
+### The workers.dev subdomain
+
+- `workers.dev` is on the [Public Suffix List](https://publicsuffix.org/list/public_suffix_list.dat), so the site is `<account-subdomain>.workers.dev`. Every other Worker in the same Cloudflare account is same-site with the registry, and requests from them carry even `SameSite=Strict` cookies.
+- When `workers.dev` is enabled, version preview URLs (`<version-prefix>-<worker-name>.<account-subdomain>.workers.dev`) are enabled by default, are public, and run uploaded versions of the Worker against production resources ([preview URLs](https://developers.cloudflare.com/workers/configuration/previews/)).
+
+## Notes for follow-up designs
+
+Point-in-time recovery (the designs of the backup and restore procedure, the database schema, and the object storage layer):
+
+- Do not delete objects in R2 only because D1 has no matching version. After a D1 restore, that would delete files of registered versions. This includes cleaning up uploads that were never registered.
+- When an artifact is permanently deleted or a version is deleted, also delete the records in R2 that hold its metadata (title, description, version notes and so on). Only markers without content may remain, to keep version numbers from being reused. This follows "permanently deleted" in [Deletion](overview.md#deletion) and the purpose of version deletion (removing leaked secrets).
+
+Authentication and the workers.dev subdomain:
+
+- State-changing API requests (other than GET and HEAD) authorized by the session cookie must have `Sec-Fetch-Site: same-origin`. When the header is absent, `Origin` must match the registry's origin. Browsers set `Sec-Fetch-Site` and scripts cannot ([Sec-Fetch-Site](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Site)). Requests authorized by an API token do not use cookies and are exempt.
+- The session cookie name uses the `__Host-` prefix, which enforces `Secure`, `Path=/` and no `Domain` attribute, so the cookie is sent only to the registry's host ([Set-Cookie](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie)).
+- The passkey RP ID is the Worker's host name, not the account subdomain. With the account subdomain, other Workers in the same account could use the passkeys.
+- Disable version preview URLs with `preview_urls = false` in the Worker configuration, so that old code does not keep running against the production D1 and R2 on another host name ([preview URLs](https://developers.cloudflare.com/workers/configuration/previews/)).
+- The OIDC callback arrives as a cross-site navigation from the identity provider, so `SameSite=Strict` cookies are not sent with it ([Set-Cookie](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie)). Do not keep the `state` or PKCE values in a `SameSite=Strict` cookie.
