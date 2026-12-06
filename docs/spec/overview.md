@@ -50,6 +50,16 @@ These requirements apply to any vendor, including when moving to another one. Ho
 ### Artifact IDs
 
 - Random and unguessable, because a public artifact is reachable by anyone who knows its URL.
+- An ID is 20 characters from the 32-character alphabet `0123456789abcdefghjkmnpqrstvwxyz` (digits and lowercase letters without `i`, `l`, `o` and `u`), for example `xfhyrmwfppn8yh83svpg`. Each character carries 5 bits, so an ID has 100 bits of entropy.
+- Each character is chosen independently and uniformly with a cryptographically secure random number generator. An ID contains nothing derived from the artifact or from the time it was created.
+- A newly generated ID that is already in use is discarded and generated again.
+- IDs are lowercase only. A request whose ID is not 20 characters from this alphabet is treated as a request for an artifact that does not exist.
+
+Why this format:
+
+- **Unguessable**: with 10,000 public artifacts and an attacker sending one million requests per second for 100 years, the chance of finding any artifact is about 2.5 × 10⁻¹¹.
+- **Short**: 20 characters keep `/artifact/<id>` short enough to share in chat and documents.
+- **Lowercase only**: no two IDs differ only in case, so the export zip (laid out as `<id>/<version>/...`) can be extracted on case-insensitive file systems. IDs are meant to be copied, not typed, so variants with upper case or confusable characters are not accepted.
 
 ### Limits
 
@@ -195,4 +205,4 @@ Operations allowed **only from the admin UI** (signed in with a passkey):
 | External network access and CDNs | If needed, relax via an allowlist. Loosening does not break existing artifacts. |
 | Whether API tokens may add versions to public artifacts | Decide when the API is implemented. |
 | Custom domain | Content is served from `*.workers.dev` for now ([platform.md](platform.md#decision)). Acquire a custom domain before persistent sharing with other people begins. Moving to it breaks the `/artifact/<id>` URLs shared until then, and passkeys must be registered again through the OIDC recovery path. |
-| Not yet discussed | Logging and monitoring, artifact ID format and length, in-browser HTML editing in the admin UI. |
+| Not yet discussed | Logging and monitoring, in-browser HTML editing in the admin UI. |
