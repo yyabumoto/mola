@@ -49,7 +49,7 @@ Every timestamp is an INTEGER holding Unix time in milliseconds (`Date.now()`). 
 
 `allocateVersionNumber(db, artifactId)` in `src/db/versions.ts` is the only code that allocates version numbers. It increments `artifacts.next_version_number` and reads back the value before the increment, which is the allocated number. It returns `null` when the artifact does not exist. It does not check whether the artifact is in the trash, and it does not change `updated_at`.
 
-Allocating a number and inserting the version row are separate steps. The caller inserts the row into `versions` with the allocated number when registration completes, and updates the artifact's `updated_at` then. Files are uploaded directly to R2 under `<artifact-id>/<version>/` ([Storage layout](overview.md#storage-layout), [How the platform requirements are met](platform.md#how-the-platform-requirements-are-met)), so registration can need the number before it completes.
+Allocating a number and inserting the version row are separate steps. The caller inserts the row into `versions` with the allocated number when registration completes, and updates the artifact's `updated_at` then. Files are written to R2 under `<artifact-id>/<version>/` before registration completes, through the routes in [storage.md](storage.md) ([Storage layout](overview.md#storage-layout)), so registration needs the number before it completes.
 
 ### Numbers are never reused
 
@@ -91,7 +91,7 @@ Rules for migration files:
 
 ## Point-in-time recovery
 
-Restoring D1 with Time Travel makes version numbers allocated after the restore point unused again in D1 ([Point-in-time recovery and object storage](platform.md#point-in-time-recovery-and-object-storage)). Keeping numbers from being reused after a restore needs a record in R2 that is reconciled with D1; the schema does not prevent the reuse on its own. It keeps that reconciliation simple:
+Restoring D1 with Time Travel makes version numbers allocated after the restore point unused again in D1 ([Point-in-time recovery and object storage](platform.md#point-in-time-recovery-and-object-storage)). Keeping numbers from being reused after a restore needs a record in R2 that is reconciled with D1; the schema does not prevent the reuse on its own. In R2, the version markers record which numbers have been used ([Point-in-time recovery](storage.md#point-in-time-recovery) in storage.md). The schema keeps that reconciliation simple:
 
 - When the reconciliation finds the highest number M used for an artifact, one statement moves allocation past it: `UPDATE artifacts SET next_version_number = max(next_version_number, M + 1) WHERE id = ?`. Because the counter is a column, it can mark numbers as used even when no row for them exists.
 - Version rows do not store R2 paths. A row and its files in R2 correspond through the artifact ID and the version number alone.
