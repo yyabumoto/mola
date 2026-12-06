@@ -1,6 +1,6 @@
 # Artifact Registry — Platform
 
-This document records the cloud vendor chosen for the registry, the reasons, and what the choice means for the implementation. The vendor-neutral requirements are in [overview.md](overview.md). When the registry moves to another vendor, this document is rewritten; overview.md is not.
+This document records the cloud vendor chosen for the registry, the reasons, and what the choice means for the implementation. The vendor-neutral requirements are in [overview.md](overview.md). Vendor-specific content is kept in this document. overview.md holds only a reference to this document and short vendor-dependent notes (in Architecture, Backup and export, and Deferred decisions). When the registry moves to another vendor, this document is rewritten and those notes in overview.md are updated; the requirements in overview.md stay as they are.
 
 ## Decision
 

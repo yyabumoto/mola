@@ -183,7 +183,7 @@ Operations allowed **only from the admin UI** (signed in with a passkey):
 
 ## Backup and export
 
-- **Backup**: rely on the storage and database services' own features (snapshots, replication, point-in-time recovery). Object storage is never overwritten, so data is only lost through explicit deletion. The object storage (R2) has neither versioning nor snapshots, and the database and object storage are restored separately; see [platform.md](platform.md#point-in-time-recovery-and-object-storage).
+- **Backup**: rely on the storage and database services' own features (snapshots, replication, point-in-time recovery). Object storage is never overwritten, so data is only lost through explicit deletion. For the object storage (R2), this is ensured by never overwriting objects rather than by service features. Restoring the database alone does not restore R2, so the restore procedure must reconcile the two; see [platform.md](platform.md#point-in-time-recovery-and-object-storage).
 - **Export**: per-artifact download from the admin UI as a zip containing all versions and the metadata as JSON. The zip layout matches the storage layout (`<id>/<version>/...`) so it can serve as a migration path.
 - Bulk export of all artifacts is deferred (it can exceed serverless execution limits; implement as an asynchronous job if needed).
 
