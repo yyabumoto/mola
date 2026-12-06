@@ -10,7 +10,7 @@ A personal registry for publishing and sharing static web artifacts (HTML pages 
 
 ## Architecture (vendor-neutral)
 
-Vendor selection is deferred. The design assumes three abstract components:
+The registry runs on Cloudflare; see [platform.md](platform.md) for the decision and how the components map to its services. The design assumes three abstract components:
 
 | Component | Role |
 |---|---|
@@ -20,7 +20,9 @@ Vendor selection is deferred. The design assumes three abstract components:
 
 Git is not used.
 
-### Requirements for the eventual vendor
+### Platform requirements
+
+These requirements apply to any vendor, including when moving to another one. How the current vendor meets them is in [platform.md](platform.md#how-the-platform-requirements-are-met).
 
 - Serve the viewer pages, artifact content, admin UI and API from a single domain.
 - Set arbitrary response headers (CSP, CORS) per path.
@@ -181,7 +183,7 @@ Operations allowed **only from the admin UI** (signed in with a passkey):
 
 ## Backup and export
 
-- **Backup**: rely on the storage and database services' own features (snapshots, replication, point-in-time recovery). Object storage is never overwritten, so data is only lost through explicit deletion.
+- **Backup**: rely on the storage and database services' own features (snapshots, replication, point-in-time recovery). Object storage is never overwritten, so data is only lost through explicit deletion. The object storage (R2) has neither versioning nor snapshots, and the database and object storage are restored separately; see [platform.md](platform.md#point-in-time-recovery-and-object-storage).
 - **Export**: per-artifact download from the admin UI as a zip containing all versions and the metadata as JSON. The zip layout matches the storage layout (`<id>/<version>/...`) so it can serve as a migration path.
 - Bulk export of all artifacts is deferred (it can exceed serverless execution limits; implement as an asynchronous job if needed).
 
@@ -189,9 +191,10 @@ Operations allowed **only from the admin UI** (signed in with a passkey):
 
 | Topic | Notes |
 |---|---|
-| Browser storage for artifacts | If needed, move content serving to a separate origin (e.g. a subdomain). Shared URLs stay valid because only `/artifact/<id>` is shared. |
+| Browser storage for artifacts | If needed, move content serving to a separate origin (e.g. a subdomain). Shared URLs stay valid because only `/artifact/<id>` is shared. On `*.workers.dev`, a different Worker name gives a separate origin, but it is same-site with the registry ([platform.md](platform.md#the-workersdev-subdomain)); consider the separation after moving to a custom domain. |
 | Version-pinned URLs (`/artifact/<id>/v/<n>`) | Can be added without breaking existing URLs. |
 | External network access and CDNs | If needed, relax via an allowlist. Loosening does not break existing artifacts. |
 | Whether API tokens may add versions to public artifacts | Decide when the API is implemented. |
-| Cloud vendor and OIDC identity provider | See the vendor requirements above. |
+| Custom domain | Content is served from `*.workers.dev` for now ([platform.md](platform.md#decision)). Acquire a custom domain before persistent sharing with other people begins. Moving to it breaks the `/artifact/<id>` URLs shared until then, and passkeys must be registered again through the OIDC recovery path. |
+| OIDC identity provider | When choosing one, check that it accepts a redirect URI on `*.workers.dev`. |
 | Not yet discussed | Logging and monitoring, artifact ID format and length, in-browser HTML editing in the admin UI. |
