@@ -17,6 +17,7 @@ The registry runs on Cloudflare. The first three components are those in [Archit
 - **Plan**: start on Workers Free. Move to Workers Paid (USD 5 per month) when a request or a scheduled run exceeds the Workers Free CPU time limit (10 ms per invocation). Moving to Workers Paid is a plan change and needs no code change.
 - **Domain**: for now the registry is served from `<worker-name>.<account-subdomain>.workers.dev`, with no custom domain. Persistent sharing with other people is not planned yet and the registry is not yet in production use, so the cost and work of a custom domain are not needed. A custom domain is acquired before persistent sharing with other people begins (see [Deferred decisions](overview.md#deferred-decisions) in overview.md).
 - **Database schema**: the D1 schema and its migrations are specified in [database.md](database.md).
+- **Deployment**: the Cloudflare resources, the deployment pipeline and the secrets are specified in [deployment.md](deployment.md).
 
 ## Reasons
 
@@ -133,7 +134,7 @@ Why not the other candidates:
 - The OAuth client is a "Web application" client in a Google Cloud project used only by the registry. Its only authorized redirect URI is the registry's callback URL. When the registry moves to a custom domain, this URI is replaced with one on the new domain.
 - The only requested scope is `openid`. The email address and profile are not needed, because the administrator is identified by `iss` + `sub`.
 - The OAuth consent screen's audience is "External" and its publishing status stays "Testing", with only the administrator's account as a test user. Other Google accounts then cannot complete the sign-in at Google.
-- The client secret is kept as a Worker secret, not in the repository.
+- The client secret is kept as a Worker secret, not in the repository ([Secrets](deployment.md#secrets) in deployment.md).
 
 ## Notes for follow-up designs
 
@@ -147,6 +148,5 @@ Authentication and the workers.dev subdomain:
 - State-changing API requests (other than GET and HEAD) authorized by the session cookie must have `Sec-Fetch-Site: same-origin`. When the header is absent, `Origin` must match the registry's origin. Browsers set `Sec-Fetch-Site` and scripts cannot ([Sec-Fetch-Site](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Site)). Requests authorized by an API token do not use cookies and are exempt.
 - The session cookie name uses the `__Host-` prefix, which enforces `Secure`, `Path=/` and no `Domain` attribute, so the cookie is sent only to the registry's host ([Set-Cookie](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie)).
 - The passkey RP ID is the Worker's host name, not the account subdomain. With the account subdomain, other Workers in the same account could use the passkeys.
-- Disable version preview URLs with `preview_urls = false` in the Worker configuration, so that old code does not keep running against the production D1 and R2 on another host name ([preview URLs](https://developers.cloudflare.com/workers/configuration/previews/)).
 - The OIDC callback arrives as a cross-site navigation from the identity provider, so `SameSite=Strict` cookies are not sent with it ([Set-Cookie](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie)). Do not keep the `state` or PKCE values in a `SameSite=Strict` cookie.
 - Google's ID tokens carry `iss` as either `https://accounts.google.com` or `accounts.google.com` ([OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect)). Accept both and treat them as the same issuer when matching the administrator's `iss` + `sub`.

@@ -12,7 +12,9 @@
     "format": "biome format --write",
     "typecheck": "wrangler types --check && tsc",
     "test": "vitest run",
-    "db:migrate:local": "wrangler d1 migrations apply DB --local"
+    "db:migrate:local": "wrangler d1 migrations apply DB --local",
+    "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
+    "deploy": "wrangler deploy --experimental-provision"
   },
   "allowScripts": {
     "esbuild": false,
