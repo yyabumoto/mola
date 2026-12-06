@@ -1,0 +1,7 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "mola",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "preview_urls": false
+}

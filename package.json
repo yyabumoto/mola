@@ -1,0 +1,31 @@
+{
+  "name": "mola",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^24.0.0 || >=26.0.0"
+  },
+  "scripts": {
+    "dev": "wrangler dev --ip 0.0.0.0",
+    "cf-typegen": "wrangler types",
+    "lint": "biome check",
+    "format": "biome format --write",
+    "typecheck": "wrangler types --check && tsc",
+    "test": "vitest run"
+  },
+  "allowScripts": {
+    "esbuild": false,
+    "workerd": false
+  },
+  "dependencies": {
+    "hono": "4.13.23"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@cloudflare/vitest-plugin": "1.10.3",
+    "typescript": "7.0.2",
+    "vite": "8.4.1",
+    "vitest": "5.1.2",
+    "wrangler": "4.171.0"
+  }
+}
