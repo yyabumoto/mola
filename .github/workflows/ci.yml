@@ -66,9 +66,12 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
-      # Re-running only the failed jobs of an old run reuses the earlier
-      # output of the latest job, so the head of main is checked again here.
+      # Re-running failed jobs or a specific job can reuse the latest job's
+      # output from an earlier attempt, so re-run attempts check the head
+      # again. The first attempt does not: a run for a newer commit waits
+      # for this run in the workflow concurrency group and deploys after it.
       - name: Check that this commit is still the head of main
+        if: github.run_attempt != '1'
         env:
           REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
