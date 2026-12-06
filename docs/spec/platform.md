@@ -1,6 +1,6 @@
 # Artifact Registry — Platform
 
-This document records the cloud vendor chosen for the registry, the reasons, and what the choice means for the implementation. The vendor-neutral requirements are in [overview.md](overview.md). Vendor-specific content is kept in this document. overview.md holds only a reference to this document and short vendor-dependent notes (in Architecture, Backup and export, and Deferred decisions). When the registry moves to another vendor, this document is rewritten and those notes in overview.md are updated; the requirements in overview.md stay as they are.
+This document records the cloud vendor and the OIDC identity provider chosen for the registry, the reasons, and what the choices mean for the implementation. The vendor-neutral requirements are in [overview.md](overview.md). Vendor-specific content is kept in this document. overview.md holds only a reference to this document and short vendor-dependent notes (in Architecture, Authentication, Backup and export, and Deferred decisions). When the registry moves to another vendor, this document is rewritten and those notes in overview.md are updated; the requirements in overview.md stay as they are.
 
 ## Decision
 
@@ -110,6 +110,30 @@ Keeping these requirements after a restore needs a record in R2 that is independ
 - `workers.dev` is on the [Public Suffix List](https://publicsuffix.org/list/public_suffix_list.dat), so the site is `<account-subdomain>.workers.dev`. Every other Worker in the same Cloudflare account is same-site with the registry, and requests from them carry even `SameSite=Strict` cookies.
 - When `workers.dev` is enabled, version preview URLs (`<version-prefix>-<worker-name>.<account-subdomain>.workers.dev`) are enabled by default, are public, and run uploaded versions of the Worker against production resources ([preview URLs](https://developers.cloudflare.com/workers/configuration/previews/)).
 
+## OIDC identity provider
+
+The OIDC sign-in for bootstrap and recovery ([Authentication](overview.md#authentication) in overview.md) uses Google, with the administrator's personal Google account.
+
+### Why Google
+
+- **Stable identifier**: the `sub` claim is unique among all Google Accounts, is never reused, and does not change when the account's email address changes ([OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect)). It can identify the administrator together with `iss`.
+- **Protocol support**: PKCE with `S256` and the `nonce` parameter are supported ([OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect)), as the authorization code flow in overview.md requires.
+- **Multi-factor authentication**: the account can be protected with 2-Step Verification or passkeys, as the recovery path requires.
+- **Cost**: free.
+- **Redirect URI on `*.workers.dev`**: Google requires redirect URIs to use HTTPS, a host that is not an IP address, and a top-level domain on the Public Suffix List ([Manage OAuth Clients](https://support.google.com/cloud/answer/15549257)). A URI on `<worker-name>.<account-subdomain>.workers.dev` meets these rules.
+
+Why not the other candidates:
+
+- **GitHub**: its OAuth flows do not implement OpenID Connect and do not issue ID tokens ([GitHub authentication discovery endpoints](https://docs.github.com/en/apps/github-authentication-discovery-endpoints)), so the administrator cannot be identified by `iss` + `sub`.
+- **Microsoft personal accounts (Microsoft identity platform)**: `sub` is pairwise and differs per application ([ID token claims](https://learn.microsoft.com/entra/identity-platform/id-token-claims-reference)), so registering the application again changes the value that identifies the administrator.
+
+### Configuration
+
+- The OAuth client is a "Web application" client in a Google Cloud project used only by the registry. Its only authorized redirect URI is the registry's callback URL. When the registry moves to a custom domain, this URI is replaced with one on the new domain.
+- The only requested scope is `openid`. The email address and profile are not needed, because the administrator is identified by `iss` + `sub`.
+- The OAuth consent screen's audience is "External" and its publishing status stays "Testing", with only the administrator's account as a test user. Other Google accounts then cannot complete the sign-in at Google.
+- The client secret is kept as a Worker secret, not in the repository.
+
 ## Notes for follow-up designs
 
 Point-in-time recovery (the designs of the backup and restore procedure, the database schema, and the object storage layer):
@@ -124,3 +148,4 @@ Authentication and the workers.dev subdomain:
 - The passkey RP ID is the Worker's host name, not the account subdomain. With the account subdomain, other Workers in the same account could use the passkeys.
 - Disable version preview URLs with `preview_urls = false` in the Worker configuration, so that old code does not keep running against the production D1 and R2 on another host name ([preview URLs](https://developers.cloudflare.com/workers/configuration/previews/)).
 - The OIDC callback arrives as a cross-site navigation from the identity provider, so `SameSite=Strict` cookies are not sent with it ([Set-Cookie](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie)). Do not keep the `state` or PKCE values in a `SameSite=Strict` cookie.
+- Google's ID tokens carry `iss` as either `https://accounts.google.com` or `accounts.google.com` ([OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect)). Accept both and treat them as the same issuer when matching the administrator's `iss` + `sub`.

@@ -156,7 +156,7 @@ The admin session and the registry API live on the same domain as the artifact c
 
 - One administrator.
 - **Daily sign-in**: passkeys (WebAuthn). Multiple passkeys can be registered (e.g. laptop and phone).
-- **Bootstrap and recovery**: OIDC sign-in with an external identity provider. Used to register the first passkey and to register a new one after losing a device.
+- **Bootstrap and recovery**: OIDC sign-in with an external identity provider. Used to register the first passkey and to register a new one after losing a device. The identity provider is chosen in [platform.md](platform.md#oidc-identity-provider).
 - The administrator is identified by the OIDC `iss` + `sub` pair, not by email address.
 - The identity provider account should have its own multi-factor authentication, since the recovery path is an entry point.
 - The same session is used to view private artifacts.
@@ -195,5 +195,4 @@ Operations allowed **only from the admin UI** (signed in with a passkey):
 | External network access and CDNs | If needed, relax via an allowlist. Loosening does not break existing artifacts. |
 | Whether API tokens may add versions to public artifacts | Decide when the API is implemented. |
 | Custom domain | Content is served from `*.workers.dev` for now ([platform.md](platform.md#decision)). Acquire a custom domain before persistent sharing with other people begins. Moving to it breaks the `/artifact/<id>` URLs shared until then, and passkeys must be registered again through the OIDC recovery path. |
-| OIDC identity provider | When choosing one, check that it accepts a redirect URI on `*.workers.dev`. |
 | Not yet discussed | Logging and monitoring, artifact ID format and length, in-browser HTML editing in the admin UI. |
