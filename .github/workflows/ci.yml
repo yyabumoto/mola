@@ -15,15 +15,14 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      IN_DEV: docker run --rm --user root --volume ${{ github.workspace }}:/workspace --workdir /workspace mola-dev
+    timeout-minutes: 10
+    container:
+      image: node:24.23.0-trixie@sha256:7d914ef53d195fe50cf52f47cf5c3db456b81979a83ebee005f89c88ec2a63e6
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: docker build --tag mola-dev docker
-      - run: $IN_DEV npm ci
-      - run: $IN_DEV npm run lint
-      - run: $IN_DEV npm run typecheck
-      - run: $IN_DEV npm test
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
