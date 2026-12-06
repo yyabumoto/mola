@@ -4,7 +4,7 @@ This document specifies the schema of the metadata database on Cloudflare D1 and
 
 ## Tables
 
-The schema is in `migrations/0001_initial_schema.sql`. All tables are `STRICT`, so a value that does not match the declared column type is rejected instead of being stored as another type, as D1 recommends ([D1 Worker API](https://developers.cloudflare.com/d1/worker-api/)). D1 enforces foreign key constraints in all queries and migrations ([D1 foreign keys](https://developers.cloudflare.com/d1/sql-api/foreign-keys/)).
+The schema is defined by the migrations in `migrations/`. All tables are `STRICT`, so a value that does not match the declared column type is rejected instead of being stored as another type, as D1 recommends ([D1 Worker API](https://developers.cloudflare.com/d1/worker-api/)). D1 enforces foreign key constraints in all queries and migrations ([D1 foreign keys](https://developers.cloudflare.com/d1/sql-api/foreign-keys/)).
 
 Values are written by the application. The only values the database fills in are the column defaults listed below.
 
