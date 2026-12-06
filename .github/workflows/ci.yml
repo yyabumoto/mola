@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
@@ -26,3 +26,67 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+
+  latest:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container:
+      image: node:24.23.0-trixie@sha256:7d914ef53d195fe50cf52f47cf5c3db456b81979a83ebee005f89c88ec2a63e6
+    outputs:
+      latest: ${{ steps.head.outputs.latest }}
+    steps:
+      - name: Check that this commit is the head of main
+        id: head
+        env:
+          REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          head="$(git ls-remote "$REPOSITORY_URL" refs/heads/main | cut -f1)"
+          test -n "$head" || { echo "::error::Could not read the head of main"; exit 1; }
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            echo "latest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "latest=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping the deployment: $GITHUB_SHA is not the head of main ($head). The run for the head of main deploys it."
+          fi
+
+  deploy:
+    needs: latest
+    if: needs.latest.outputs.latest == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    container:
+      image: node:24.23.0-trixie@sha256:7d914ef53d195fe50cf52f47cf5c3db456b81979a83ebee005f89c88ec2a63e6
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      # Re-running only the failed jobs of an old run reuses the earlier
+      # output of the latest job, so the head of main is checked again here.
+      - name: Check that this commit is still the head of main
+        env:
+          REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          head="$(git ls-remote "$REPOSITORY_URL" refs/heads/main | cut -f1)"
+          test -n "$head" || { echo "::error::Could not read the head of main"; exit 1; }
+          test "$head" = "$GITHUB_SHA" || { echo "::error::$GITHUB_SHA is no longer the head of main ($head). Re-run the run for the head of main instead."; exit 1; }
+      - name: Mask resource identifiers
+        env:
+          D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
+          WORKERS_SUBDOMAIN: ${{ secrets.CLOUDFLARE_WORKERS_SUBDOMAIN }}
+        run: |
+          test -n "$D1_DATABASE_ID" || { echo "::error::CLOUDFLARE_D1_DATABASE_ID is not set"; exit 1; }
+          test -n "$WORKERS_SUBDOMAIN" || { echo "::error::CLOUDFLARE_WORKERS_SUBDOMAIN is not set"; exit 1; }
+          echo "::add-mask::$D1_DATABASE_ID"
+          echo "::add-mask::$WORKERS_SUBDOMAIN"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm ci
+      - run: npm run db:migrate:remote
+      - run: npm run deploy
