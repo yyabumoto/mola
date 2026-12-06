@@ -16,6 +16,7 @@ The registry runs on Cloudflare. The first three components are those in [Archit
 
 - **Plan**: start on Workers Free. Move to Workers Paid (USD 5 per month) when a request or a scheduled run exceeds the Workers Free CPU time limit (10 ms per invocation). Moving to Workers Paid is a plan change and needs no code change.
 - **Domain**: for now the registry is served from `<worker-name>.<account-subdomain>.workers.dev`, with no custom domain. Persistent sharing with other people is not planned yet and the registry is not yet in production use, so the cost and work of a custom domain are not needed. A custom domain is acquired before persistent sharing with other people begins (see [Deferred decisions](overview.md#deferred-decisions) in overview.md).
+- **Database schema**: the D1 schema and its migrations are specified in [database.md](database.md).
 
 ## Reasons
 
