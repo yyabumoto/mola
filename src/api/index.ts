@@ -53,8 +53,10 @@ api.delete("/sessions", async (c) => {
   return c.body(null, 204);
 });
 
-api.onError((_err, c) =>
-  apiError(c, 500, "internal_error", "The registry failed."),
-);
+api.onError((err, c) => {
+  // The error goes to the Workers logs only, never into the response body.
+  console.error(err);
+  return apiError(c, 500, "internal_error", "The registry failed.");
+});
 
 export default api;

@@ -1,5 +1,5 @@
 import { env, exports } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { generateSessionId, hashSessionId } from "../../src/auth/sessions";
 import app from "../../src/index";
 import { insertSessionRow, sessionRow } from "../helpers";
@@ -159,22 +159,31 @@ describe("DELETE /api/v1/session", () => {
     expect(await sessionRow(idHash)).not.toBeNull();
   });
 
-  it("D1 が例外を投げると 500 internal_error を返し、クッキーを付けない", async () => {
+  it("D1 が例外を投げると 500 internal_error を返し、クッキーを付けず、例外をログに出す", async () => {
     const { id } = await createSession();
+    const error = new Error("D1 is unavailable.");
     const throwingDb = {
       prepare() {
-        throw new Error("D1 is unavailable.");
+        throw error;
       },
     } as unknown as D1Database;
-    const response = await app.request(
-      `${ORIGIN}/api/v1/session`,
-      { method: "DELETE", headers: sameOrigin(id) },
-      { ...env, DB: throwingDb },
-    );
-    expect(response.status).toBe(500);
-    expect(await errorCode(response)).toBe("internal_error");
-    expect(response.headers.get("Cache-Control")).toBe("no-store");
-    expect(response.headers.get("Set-Cookie")).toBeNull();
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    try {
+      const response = await app.request(
+        `${ORIGIN}/api/v1/session`,
+        { method: "DELETE", headers: sameOrigin(id) },
+        { ...env, DB: throwingDb },
+      );
+      expect(response.status).toBe(500);
+      expect(await errorCode(response)).toBe("internal_error");
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(response.headers.get("Set-Cookie")).toBeNull();
+      expect(consoleError).toHaveBeenCalledWith(error);
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 });
 
