@@ -18,6 +18,7 @@ The registry runs on Cloudflare. The first three components are those in [Archit
 - **Domain**: for now the registry is served from `<worker-name>.<account-subdomain>.workers.dev`, with no custom domain. Persistent sharing with other people is not planned yet and the registry is not yet in production use, so the cost and work of a custom domain are not needed. A custom domain is acquired before persistent sharing with other people begins (see [Deferred decisions](overview.md#deferred-decisions) in overview.md).
 - **Database schema**: the D1 schema and its migrations are specified in [database.md](database.md).
 - **Deployment**: the Cloudflare resources, the deployment pipeline and the secrets are specified in [deployment.md](deployment.md).
+- **Object storage**: the R2 key layout, writes, reads and deletion are specified in [storage.md](storage.md).
 
 ## Reasons
 
@@ -60,7 +61,7 @@ Why Cloudflare on Workers Free:
 
 - **Cost**: USD 0 at the assumed scale, with no domain fee while serving from `*.workers.dev`. R2 includes 10 GB-month of storage and charges nothing for egress ([R2 pricing](https://developers.cloudflare.com/r2/pricing/)), so cost grows slowly as storage and viewing grow. Workers Free allows 100,000 requests per day ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/)); static assets are free and unlimited, and D1 stays within its free allowance ([Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/)).
 - **Simplicity**: one Worker serves the viewer pages, `/raw/`, the admin UI and the API, and runs the scheduled job. Checking visibility before the edge cache (see [Guarantees](#guarantees-the-implementation-must-keep)) needs no separate mechanism. D1 Time Travel provides point-in-time recovery with no setup and no extra cost.
-- **Fit with the Workers Free limits**: uploads (direct to R2) and zip export (built in the browser) do not run on the Worker's CPU time. The remaining work is expected to fit in 10 ms of CPU time per invocation.
+- **Fit with the Workers Free limits**: zip export (built in the browser) does not run on the Worker's CPU time, and neither do file uploads when they go directly to R2 through presigned URLs, which is done only under the conditions in [storage.md](storage.md#direct-uploads-with-presigned-urls). Otherwise the Worker writes the uploaded files to R2; whether that fits in 10 ms of CPU time is not yet measured. The remaining work is expected to fit in 10 ms of CPU time per invocation.
 
 Why not the other candidates:
 
@@ -77,7 +78,7 @@ These are the [platform requirements](overview.md#platform-requirements) in over
 
 | Requirement | How it is met |
 |---|---|
-| Single domain | One Worker handles every path on one host. The admin UI's static files are served as static assets of the same Worker. File uploads from the admin UI go directly to R2 through presigned URLs on the R2 endpoint host ([R2 presigned URLs](https://developers.cloudflare.com/r2/api/s3/presigned-urls/)); the requirement covers serving, and this transfer path is used only by the administrator. |
+| Single domain | One Worker handles every path on one host. The admin UI's static files are served as static assets of the same Worker. Uploaded files are written to R2 by the Worker. Direct uploads to R2 through presigned URLs on the R2 endpoint host ([R2 presigned URLs](https://developers.cloudflare.com/r2/api/s3/presigned-urls/)) are used only under the conditions in [storage.md](storage.md#direct-uploads-with-presigned-urls); the requirement covers serving, and that transfer path is used only by the administrator. |
 | Per-path response headers | The Worker sets response headers in code. Static assets get per-path headers from a `_headers` file ([static asset headers](https://developers.cloudflare.com/workers/static-assets/headers/)). |
 | Edge cache and on-demand purge | Workers Cache is available on all plans, including on `*.workers.dev`, and can purge by cache tag, path prefix or everything ([Workers Cache](https://developers.cloudflare.com/workers/cache/), [purge](https://developers.cloudflare.com/workers/cache/purge/)). |
 | Point-in-time recovery for the database | D1 Time Travel is always on and restores to any minute within 7 days on Workers Free (30 days on Workers Paid) at no extra cost ([D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)). R2 is not restored with it; see [Constraints](#point-in-time-recovery-and-object-storage). |
@@ -94,6 +95,7 @@ These are the [platform requirements](overview.md#platform-requirements) in over
 
 - CPU time is limited to 10 ms per request and per Cron Trigger run. Time spent waiting on the network or databases does not count. Exceeding the limit returns Error 1102 ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/)).
 - Requests are limited to 100,000 per day. Exceeding the limit returns Error 1027 ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/)). This is well above the assumed scale, but a sudden spike in viewing can stop the registry for the rest of that day.
+- Subrequests are limited per invocation: 50 to external hosts and 1,000 to Cloudflare services such as R2 and D1 (on Workers Paid, 10,000 by default and configurable) ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/), [subrequests limit changelog](https://developers.cloudflare.com/changelog/post/2026-02-11-subrequests-limit/)). Calls through the R2 binding count toward the 1,000; how many each storage operation makes is in [storage.md](storage.md).
 
 ### Point-in-time recovery and object storage
 
@@ -141,7 +143,7 @@ Why not the other candidates:
 Point-in-time recovery (the designs of the backup and restore procedure, the database schema, and the object storage layer):
 
 - Do not delete objects in R2 only because D1 has no matching version. After a D1 restore, that would delete files of registered versions. This includes cleaning up uploads that were never registered.
-- When an artifact is permanently deleted or a version is deleted, also delete the records in R2 that hold its metadata (title, description, version notes and so on). Only markers without content may remain, to keep version numbers from being reused. This follows "permanently deleted" in [Deletion](overview.md#deletion) and the purpose of version deletion (removing leaked secrets).
+- When an artifact is permanently deleted or a version is deleted, also delete the records in R2 that hold its metadata (title, description, version notes and so on). Only markers without content may remain, to keep version numbers from being reused. This follows "permanently deleted" in [Deletion](overview.md#deletion) and the purpose of version deletion (removing leaked secrets). Deleting a version keeps only its version marker, which has no content ([storage.md](storage.md#keys)).
 
 Authentication and the workers.dev subdomain:
 

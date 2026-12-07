@@ -47,6 +47,16 @@ These requirements apply to any vendor, including when moving to another one. Ho
 - An existing version's files are never overwritten.
 - No deduplication of identical files across versions (may be added later via a per-version file manifest).
 
+### File paths
+
+A file path is relative to the version directory, for example `index.html` or `assets/app.js`.
+
+- It is a sequence of segments separated by `/`. No segment is empty (no leading or trailing `/`, no `//`), and no segment is `.` or `..`.
+- It contains no backslash (`\`) and no control characters (U+0000 to U+001F and U+007F), and it is valid Unicode (no unpaired surrogates in UTF-16).
+- Its UTF-8 encoding is short enough for an object storage key to hold it together with the artifact ID and the version number. The current limit is in [storage.md](storage.md#keys).
+- Paths are case-sensitive and are not Unicode-normalised.
+- A file whose path breaks these rules is rejected at registration, and a request for such a path is treated as a request for a file that does not exist.
+
 ### Artifact IDs
 
 - Random and unguessable, because a public artifact is reachable by anyone who knows its URL.
@@ -69,7 +79,31 @@ Why this format:
 | Size per version (whole bundle) | 25 MB |
 | Files per version | 200 |
 | Artifacts / versions | Unlimited (monitor total storage) |
-| File types | Allowlist: HTML, CSS, JS, JSON, images (PNG, JPEG, GIF, WebP, SVG), fonts (e.g. WOFF2), plain text. Content-Type is set by the registry. Unknown types are rejected at registration. |
+| File types | Allowlist of HTML, CSS, JS, JSON, images (PNG, JPEG, GIF, WebP, SVG), fonts (WOFF2, WOFF, TTF, OTF) and plain text; see [File types](#file-types). Content-Type is set by the registry. Unknown types are rejected at registration. |
+
+### File types
+
+The type of a file is determined by the extension of its path: the part of the last segment after its last `.`, compared without regard to case (`Logo.PNG` is a PNG image). A file whose path has no extension or an extension not in this table is rejected at registration.
+
+| Extensions | Content-Type |
+|---|---|
+| `html`, `htm` | `text/html; charset=utf-8` |
+| `css` | `text/css; charset=utf-8` |
+| `js`, `mjs` | `text/javascript; charset=utf-8` |
+| `json` | `application/json` |
+| `txt` | `text/plain; charset=utf-8` |
+| `png` | `image/png` |
+| `jpg`, `jpeg` | `image/jpeg` |
+| `gif` | `image/gif` |
+| `webp` | `image/webp` |
+| `svg` | `image/svg+xml` |
+| `woff2` | `font/woff2` |
+| `woff` | `font/woff` |
+| `ttf` | `font/ttf` |
+| `otf` | `font/otf` |
+
+- HTML, CSS, JS and plain text are served as UTF-8, so the text files of a bundle are written in UTF-8.
+- The Content-Type a file is served with is determined from its path when it is served, not from metadata stored with the file.
 
 ### Metadata
 
@@ -159,7 +193,7 @@ The admin session and the registry API live on the same domain as the artifact c
 
 | Target | Behavior |
 |---|---|
-| Artifact | Soft delete (trash). Hidden from viewers even if public. Restorable for 30 days, then permanently deleted. |
+| Artifact | Soft delete (trash). Hidden from viewers even if public. Restorable for 30 days, then permanently deleted. No versions can be added while it is in the trash. |
 | Version | Permanent and immediate (intended for removing leaked secrets). Cache is purged. The number is not reused. Deleting the latest version makes the previous one the latest. Deleting the last remaining version is not allowed; delete the artifact instead. |
 
 ## Authentication
