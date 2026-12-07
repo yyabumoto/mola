@@ -16,6 +16,44 @@ export async function insertArtifact(id: string): Promise<void> {
     .run();
 }
 
+export function randomIdHash(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
+  );
+}
+
+export async function insertSessionRow(
+  idHash: string,
+  {
+    createdAt,
+    lastUsedAt,
+    expiresAt,
+    method,
+  }: {
+    createdAt: number;
+    lastUsedAt: number;
+    expiresAt: number;
+    method: "oidc" | "passkey";
+  },
+): Promise<void> {
+  await env.DB.prepare(
+    "INSERT INTO sessions (id_hash, method, created_at, last_used_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+  )
+    .bind(idHash, method, createdAt, lastUsedAt, expiresAt)
+    .run();
+}
+
+export async function sessionRow(
+  idHash: string,
+): Promise<Record<string, unknown> | null> {
+  return env.DB.prepare(
+    "SELECT method, created_at, last_used_at, expires_at FROM sessions WHERE id_hash = ?1",
+  )
+    .bind(idHash)
+    .first();
+}
+
 export async function insertVersion(
   artifactId: string,
   number: number,

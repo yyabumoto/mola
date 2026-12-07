@@ -1,6 +1,11 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { insertArtifact, insertVersion, randomArtifactId } from "./helpers";
+import {
+  insertArtifact,
+  insertVersion,
+  randomArtifactId,
+  randomIdHash,
+} from "./helpers";
 
 function insertArtifactWith(
   id: string,
@@ -13,13 +18,6 @@ function insertArtifactWith(
   )
     .bind(id, title, visibility, now)
     .run();
-}
-
-function randomIdHash(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
-    "",
-  );
 }
 
 function insertSessionWith(
