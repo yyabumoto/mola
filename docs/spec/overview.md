@@ -78,6 +78,9 @@ Why this format:
 | Size per file | 10 MB |
 | Size per version (whole bundle) | 25 MB |
 | Files per version | 200 |
+| Title | 200 characters |
+| Description | 2,000 characters |
+| Version note | 1,000 characters |
 | Artifacts / versions | Unlimited (monitor total storage) |
 | File types | Allowlist of HTML, CSS, JS, JSON, images (PNG, JPEG, GIF, WebP, SVG), fonts (WOFF2, WOFF, TTF, OTF) and plain text; see [File types](#file-types). Content-Type is set by the registry. Unknown types are rejected at registration. |
 
