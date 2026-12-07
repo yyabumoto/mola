@@ -111,7 +111,7 @@ Keeping these requirements after a restore needs a record in R2 that is independ
 
 ### The workers.dev subdomain
 
-- `workers.dev` is on the [Public Suffix List](https://publicsuffix.org/list/public_suffix_list.dat), so the site is `<account-subdomain>.workers.dev`. Every other Worker in the same Cloudflare account is same-site with the registry, and requests from them carry even `SameSite=Strict` cookies.
+- `workers.dev` is on the [Public Suffix List](https://publicsuffix.org/list/public_suffix_list.dat), so the site is `<account-subdomain>.workers.dev`. Every other Worker in the same Cloudflare account is same-site with the registry, and requests from them carry even `SameSite=Strict` cookies. The `__Host-` prefix and the origin check in [Sessions](overview.md#sessions) keep other Workers in the same account from setting the session cookie or sending state-changing requests with it. Browsers set `Sec-Fetch-Site` and scripts cannot ([Sec-Fetch-Site](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Site)).
 - When `workers.dev` is enabled, version preview URLs (`<version-prefix>-<worker-name>.<account-subdomain>.workers.dev`) are enabled by default, are public, and run uploaded versions of the Worker against production resources ([preview URLs](https://developers.cloudflare.com/workers/configuration/previews/)).
 
 ## OIDC identity provider
@@ -147,8 +147,6 @@ Point-in-time recovery (the designs of the backup and restore procedure, the dat
 
 Authentication and the workers.dev subdomain:
 
-- State-changing API requests (other than GET and HEAD) authorized by the session cookie must have `Sec-Fetch-Site: same-origin`. When the header is absent, `Origin` must match the registry's origin. Browsers set `Sec-Fetch-Site` and scripts cannot ([Sec-Fetch-Site](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Site)). Requests authorized by an API token do not use cookies and are exempt.
-- The session cookie name uses the `__Host-` prefix, which enforces `Secure`, `Path=/` and no `Domain` attribute, so the cookie is sent only to the registry's host ([Set-Cookie](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie)).
 - The passkey RP ID is the Worker's host name, not the account subdomain. With the account subdomain, other Workers in the same account could use the passkeys.
 - The OIDC callback arrives as a cross-site navigation from the identity provider, so `SameSite=Strict` cookies are not sent with it ([Set-Cookie](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie)). Do not keep the `state` or PKCE values in a `SameSite=Strict` cookie.
 - Google's ID tokens carry `iss` as either `https://accounts.google.com` or `accounts.google.com` ([OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect)). Accept both and treat them as the same issuer when matching the administrator's `iss` + `sub`.

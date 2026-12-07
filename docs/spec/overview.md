@@ -161,7 +161,8 @@ The admin session and the registry API live on the same domain as the artifact c
 - `/raw/` responses carry `Content-Security-Policy: sandbox ...` **without** `allow-same-origin`. Artifacts therefore run in an opaque origin even when the raw URL is opened directly, and cannot read the registry's cookies or storage.
 - The shell also embeds the content with `<iframe sandbox>` using the same permissions.
 - `/raw/` responses send `Access-Control-Allow-Origin: *`, so module scripts and in-bundle fetches work from the opaque origin.
-- The admin session cookie is `SameSite=Strict`.
+- The admin session cookie and the checks that keep artifacts from using it are specified in [Sessions](#sessions).
+- Requests made by an artifact (from `/raw/` content or the shell's sandboxed iframe) are never authenticated by the administrator's session: an artifact can neither read the session cookie nor use it to call the API or to change anything.
 
 ### Permitted and forbidden behavior
 
@@ -208,6 +209,23 @@ The admin session and the registry API live on the same domain as the artifact c
 - The administrator is identified by the OIDC `iss` + `sub` pair, not by email address.
 - The identity provider account should have its own multi-factor authentication, since the recovery path is an entry point.
 - The same session is used to view private artifacts.
+
+### Sessions
+
+The admin UI, its calls to the API and the viewing of private artifacts share one session.
+
+- **Starting a session**: each successful sign-in, with OIDC or a passkey, starts a new session with a new ID. The session records which method was used, because making artifacts public and deleting them need a session started with a passkey ([Publishing paths](#publishing-paths), the Passkey only class in [api.md](api.md#callers)).
+- **Replacing a session**: if the sign-in request carries a session cookie, that session ends. The OIDC callback is a cross-site navigation from the identity provider and does not carry the cookie, so after an OIDC sign-in the browser's previous session stays valid on the server until it expires. The browser's cookie is still replaced by the new session's, so that browser no longer sends the old ID. Signing out of every session ends it for certain.
+- **Timeouts**: a session ends 24 hours after sign-in and is never extended. It also ends after one hour without use. These are the limits NIST SP 800-63B-4 gives for AAL2 (Sec. 2.2.3 and 5.2). Use is recorded at most once every five minutes, so the idle timeout can end a session up to five minutes early but never late.
+- **Signing out**: the administrator can end the current session or every session. Both work from a session started with OIDC or a passkey. Signing out of every session is for a lost device: sign in with OIDC (the recovery path), then end every session, which also ends the sessions of the lost device.
+- **Session IDs**: 256 bits from a cryptographically secure random number generator. Only the SHA-256 hash of the ID is stored, so a copy of the database (a restore point, an export, a log) cannot be used to sign in. A 256-bit random ID cannot be found from its hash, so no secret key is needed.
+- **Cookie**: the session ID is sent in a cookie named `__Host-session` with these attributes:
+  - `HttpOnly`, so no script, including one in an artifact, can read it.
+  - `Secure`, `Path=/` and no `Domain` (required by the `__Host-` prefix), so it is sent only to the registry's host over HTTPS and no other host, including other Workers on the same site, can set it.
+  - `SameSite=Strict`, so it is not sent with requests from other sites.
+  - No `Max-Age` or `Expires`, so the browser does not keep it across restarts (NIST SP 800-63B-4 Sec. 5.1). The timeouts above are enforced by the server, not by the cookie.
+- **Origin of state-changing requests**: a request authenticated by the session with a method other than GET and HEAD must come from the registry's own origin: `Sec-Fetch-Site` must be `same-origin`, and only when the browser sends no `Sec-Fetch-Site` must `Origin` equal the registry's origin. A request with neither header is refused. GET and HEAD do not change state. `SameSite=Strict` alone is not enough, because other sites can share the registry's site ([platform.md](platform.md#the-workersdev-subdomain)). A request that fails this check does not end the session, so another page cannot sign the administrator out.
+- **Artifacts cannot use the session**: artifact content runs in an opaque origin ([Isolation](#isolation)). It cannot read the cookie (`HttpOnly`, and an opaque origin has no cookies). Requests from an opaque origin are cross-site ([HTML Standard, same site](https://html.spec.whatwg.org/multipage/browsers.html#same-site)), so the `SameSite=Strict` cookie is not sent with them, and they do not pass the origin check. `/raw/` does not allow credentialed CORS (`Access-Control-Allow-Origin: *` only), so an artifact cannot read the response to a request sent with credentials.
 
 ## Publishing paths
 

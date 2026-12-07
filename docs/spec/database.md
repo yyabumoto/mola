@@ -1,6 +1,6 @@
 # Artifact Registry — Metadata Database
 
-This document specifies the schema of the metadata database on Cloudflare D1 and how its migrations are applied. Like [platform.md](platform.md), it is specific to the current vendor. The vendor-neutral requirements it implements are in [overview.md](overview.md) ([Metadata](overview.md#metadata), [Versioning](overview.md#versioning), [Visibility](overview.md#visibility), [Deletion](overview.md#deletion)).
+This document specifies the schema of the metadata database on Cloudflare D1 and how its migrations are applied. Like [platform.md](platform.md), it is specific to the current vendor. The vendor-neutral requirements it implements are in [overview.md](overview.md) ([Metadata](overview.md#metadata), [Versioning](overview.md#versioning), [Visibility](overview.md#visibility), [Deletion](overview.md#deletion), [Sessions](overview.md#sessions)).
 
 ## Tables
 
@@ -35,9 +35,23 @@ The primary key is (`artifact_id`, `number`), so an artifact cannot have two ver
 
 Deleting a version deletes its row. Permanently deleting an artifact deletes its versions through the cascade.
 
+### sessions
+
+One row per admin session ([Sessions](overview.md#sessions)). The functions that read and write it are in `src/db/sessions.ts`.
+
+| Column | Type | Constraints | Meaning |
+|---|---|---|---|
+| `id_hash` | TEXT | Primary key. 64 characters from `0123456789abcdef` | SHA-256 of the session ID, in lowercase hexadecimal. The ID itself is never stored. |
+| `method` | TEXT | Not null. `oidc` or `passkey` | How the administrator signed in to start the session. |
+| `created_at` | INTEGER | Not null | When the session started (the sign-in). |
+| `last_used_at` | INTEGER | Not null. At least `created_at` | When the session was last recorded as used. Advanced at most once every five minutes, and never moved back. |
+| `expires_at` | INTEGER | Not null. Greater than `created_at` | When the session ends whatever its use: `created_at` plus the overall timeout. |
+
+A session is valid while `expires_at` is after the current time and `last_used_at` is less than the idle timeout before it. Rows past either timeout are treated as absent when a session is checked, and are deleted in the same `batch()` that inserts the next session. Signing out deletes the session's row, or every row.
+
 ### Indexes
 
-There are no indexes beyond those of the primary keys. The primary key of `versions` covers listing an artifact's versions and finding the latest one (`MAX(number)`). Purging trashed artifacts scans the whole table, which is cheap at the [assumed scale](platform.md#assumed-scale).
+There are no indexes beyond those of the primary keys. The primary key of `versions` covers listing an artifact's versions and finding the latest one (`MAX(number)`). Purging trashed artifacts scans the whole table, which is cheap at the [assumed scale](platform.md#assumed-scale). Deleting expired sessions scans `sessions`, which holds only the sign-ins of the last 24 hours.
 
 ## Timestamps
 
@@ -96,6 +110,8 @@ Restoring D1 with Time Travel makes version numbers allocated after the restore 
 - When the reconciliation finds the highest number M used for an artifact, one statement moves allocation past it: `UPDATE artifacts SET next_version_number = max(next_version_number, M + 1) WHERE id = ?`. Because the counter is a column, it can mark numbers as used even when no row for them exists.
 - Version rows do not store R2 paths. A row and its files in R2 correspond through the artifact ID and the version number alone.
 
+Restoring D1 also brings back the rows of sessions that were signed out after the restore point. They stay valid until their original `expires_at`, at most 24 hours, so every session is ended after a restore (`DELETE /api/v1/sessions`, or `DELETE FROM sessions`).
+
 ## Decisions
 
 | Decision | Reason |
@@ -103,7 +119,12 @@ Restoring D1 with Time Travel makes version numbers allocated after the restore 
 | Version numbers come from a counter column (`next_version_number`) on `artifacts`. | Keeping a marker row without content for each deleted version and deriving the next number from `MAX(number)` would also keep numbers from being reused. The counter is used instead because a number is needed before registration completes, when the files are uploaded to R2 under it (see [Allocation](#allocation)). With marker rows, that number would have to be reserved by inserting a row for the pending version, and every query on `versions` would need a condition on the row's state. The counter keeps `versions` to registered versions only, and lets the restore procedure mark numbers as used with one statement (see [Point-in-time recovery](#point-in-time-recovery)). |
 | Allocation uses one `batch()` of an UPDATE and a SELECT. | The transaction semantics of `batch()` are documented ([D1 Database API](https://developers.cloudflare.com/d1/worker-api/d1-database/)), so concurrent allocations are safe without relying on undocumented behaviour. |
 | Allocating a number and inserting the version row are separate. | Registration may need the number before it completes, because files are uploaded to R2 under the version number. Registration that allocates and inserts at once can use the same function. |
-| The only query function in the application is `allocateVersionNumber`. | The rule that numbers are never reused needs code outside the schema; other queries are written together with the features that use them. |
+| Query functions are written together with the features that use them. | `allocateVersionNumber` is needed by the rule that numbers are never reused, which the schema cannot enforce alone; the session functions come with [Sessions](overview.md#sessions). |
+| `sessions` stores only the SHA-256 hash of each session ID. | A copy of the database (a Time Travel restore, an export, a log) cannot be used to sign in. The ID is 256 random bits, so it cannot be found from its hash and no secret key is needed. |
+| `sessions` has an `expires_at` column instead of deriving it from `created_at`. | Changing the overall timeout in the code does not extend sessions that already exist. |
+| `last_used_at` is advanced at most once every five minutes. | Recording every use would write to D1 on every API read. The idle timeout can end a session up to five minutes early, never late. |
+| Expired sessions are deleted when the next session is inserted, not by a scheduled job. | With one administrator the table holds only the sign-ins of the last 24 hours. Checking a session already excludes expired rows, so when they are deleted does not affect security. |
+| `sessions` has a `method` column. | Making artifacts public and deleting need a session started with a passkey ([Callers](api.md#callers)). Adding a not-null column later to a table that has rows needs a default or a table rebuild. |
 | Pending versions are not stored. | They are served only with a preview token, and requests without one treat them as nonexistent ([Guarantees the implementation must keep](platform.md#guarantees-the-implementation-must-keep)). Storing them would add a condition to every query on `versions`. |
 | `versions` has `updated_at`. | [Metadata](overview.md#metadata) records created and updated times for both artifacts and versions, and the version note can be edited. "A version is immutable once registered" refers to its files. Adding a not-null column later to a table that has rows needs a default or a table rebuild. |
 | Timestamps are Unix milliseconds with no column defaults. | Integer comparison is enough for the trash retention. A default would need an SQL time function whose availability depends on D1's SQLite version. |
