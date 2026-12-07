@@ -78,6 +78,9 @@ Why this format:
 | Size per file | 10 MB |
 | Size per version (whole bundle) | 25 MB |
 | Files per version | 200 |
+| Title | 200 characters |
+| Description | 2,000 characters |
+| Version note | 1,000 characters |
 | Artifacts / versions | Unlimited (monitor total storage) |
 | File types | Allowlist of HTML, CSS, JS, JSON, images (PNG, JPEG, GIF, WebP, SVG), fonts (WOFF2, WOFF, TTF, OTF) and plain text; see [File types](#file-types). Content-Type is set by the registry. Unknown types are rejected at registration. |
 
@@ -122,6 +125,7 @@ Not included: thumbnails, tags, categories.
 - A version is immutable once registered.
 - A new version becomes the latest version immediately (no drafts). Review happens before registration, in the admin UI preview.
 - Deleting a version leaves a gap in the numbering; numbers are never reused.
+- A version that is started but not registered within 24 hours is abandoned. Its number is not reused and leaves a gap.
 
 ## URLs and serving
 
@@ -213,6 +217,8 @@ The admin session and the registry API live on the same domain as the artifact c
 | HTTP API with API tokens (CLI, CI) | In the design; implemented later. The admin UI is built as a client of this API. |
 | MCP server (Claude and other agents) | Later, as a thin wrapper over the API |
 
+The HTTP API, including which operations each kind of caller may use, is specified in [api.md](api.md).
+
 API tokens:
 
 - Scoped permissions (e.g. create and update, but not delete or make public).
@@ -227,7 +233,7 @@ Operations allowed **only from the admin UI** (signed in with a passkey):
 ## Backup and export
 
 - **Backup**: rely on the storage and database services' own features (snapshots, replication, point-in-time recovery). Object storage is never overwritten, so data is only lost through explicit deletion. For the object storage (R2), this is ensured by never overwriting objects rather than by service features. Restoring the database alone does not restore R2, so the restore procedure must reconcile the two; see [platform.md](platform.md#point-in-time-recovery-and-object-storage).
-- **Export**: per-artifact download from the admin UI as a zip containing all versions and the metadata as JSON. The zip layout matches the storage layout (`<id>/<version>/...`) so it can serve as a migration path.
+- **Export**: per-artifact download from the admin UI as a zip containing all versions and the metadata as JSON. The zip layout matches the storage layout (`<id>/<version>/...`) so it can serve as a migration path. The zip is built in the browser from the API ([Export](api.md#export)).
 - Bulk export of all artifacts is deferred (it can exceed serverless execution limits; implement as an asynchronous job if needed).
 
 ## Deferred decisions
