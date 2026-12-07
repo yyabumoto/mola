@@ -15,6 +15,34 @@ function insertArtifactWith(
     .run();
 }
 
+function randomIdHash(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
+  );
+}
+
+function insertSessionWith(
+  idHash: string,
+  {
+    method = "passkey",
+    createdAt = 1_000,
+    lastUsedAt = 1_000,
+    expiresAt = 2_000,
+  }: {
+    method?: string;
+    createdAt?: number | string;
+    lastUsedAt?: number;
+    expiresAt?: number;
+  } = {},
+): Promise<D1Result> {
+  return env.DB.prepare(
+    "INSERT INTO sessions (id_hash, method, created_at, last_used_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+  )
+    .bind(idHash, method, createdAt, lastUsedAt, expiresAt)
+    .run();
+}
+
 describe("スキーマ", () => {
   it("artifacts と versions の表がある", async () => {
     const { results } = await env.DB.prepare(
@@ -23,6 +51,13 @@ describe("スキーマ", () => {
     expect(results.map((row) => row.name)).toEqual(
       expect.arrayContaining(["artifacts", "versions"]),
     );
+  });
+
+  it("sessions 表がある", async () => {
+    const { results } = await env.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table'",
+    ).all<{ name: string }>();
+    expect(results.map((row) => row.name)).toContain("sessions");
   });
 
   describe("artifacts", () => {
@@ -134,6 +169,77 @@ describe("スキーマ", () => {
         .bind(id)
         .first();
       expect(row).toEqual({ count: 0 });
+    });
+  });
+
+  describe("sessions", () => {
+    it("形式どおりの行を入れられる", async () => {
+      const idHash = randomIdHash();
+      await insertSessionWith(idHash);
+      const row = await env.DB.prepare(
+        "SELECT method, created_at, last_used_at, expires_at FROM sessions WHERE id_hash = ?1",
+      )
+        .bind(idHash)
+        .first();
+      expect(row).toEqual({
+        method: "passkey",
+        created_at: 1_000,
+        last_used_at: 1_000,
+        expires_at: 2_000,
+      });
+    });
+
+    it.each([
+      ["63 文字", "a".repeat(63)],
+      ["65 文字", "a".repeat(65)],
+      ["大文字を含む", `A${"a".repeat(63)}`],
+      ["g を含む", `g${"a".repeat(63)}`],
+    ])("id_hash が %s と入れられない", async (_, idHash) => {
+      await expect(insertSessionWith(idHash)).rejects.toThrow(
+        /constraint failed/,
+      );
+    });
+
+    it("method に oidc と passkey 以外を入れられない", async () => {
+      await expect(
+        insertSessionWith(randomIdHash(), { method: "password" }),
+      ).rejects.toThrow(/constraint failed/);
+    });
+
+    it("method に oidc を入れられる", async () => {
+      await insertSessionWith(randomIdHash(), { method: "oidc" });
+    });
+
+    it("同じ id_hash を 2 回入れられない", async () => {
+      const idHash = randomIdHash();
+      await insertSessionWith(idHash);
+      await expect(insertSessionWith(idHash)).rejects.toThrow(
+        /constraint failed/,
+      );
+    });
+
+    it("時刻の列に文字列を入れられない", async () => {
+      await expect(
+        insertSessionWith(randomIdHash(), { createdAt: "yesterday" }),
+      ).rejects.toThrow(/cannot store TEXT value in INTEGER column/);
+    });
+
+    it("last_used_at が created_at より前だと入れられない", async () => {
+      await expect(
+        insertSessionWith(randomIdHash(), {
+          createdAt: 1_000,
+          lastUsedAt: 999,
+        }),
+      ).rejects.toThrow(/constraint failed/);
+    });
+
+    it("expires_at が created_at 以下だと入れられない", async () => {
+      await expect(
+        insertSessionWith(randomIdHash(), {
+          createdAt: 1_000,
+          expiresAt: 1_000,
+        }),
+      ).rejects.toThrow(/constraint failed/);
     });
   });
 });
