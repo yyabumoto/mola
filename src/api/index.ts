@@ -2,6 +2,8 @@ import { Hono } from "hono";
 import { isSameOriginRequest } from "../auth/request-origin";
 import {
   clearSessionCookie,
+  endAllSessions,
+  endSession,
   hasSessionCookie,
   readSession,
 } from "../auth/sessions";
@@ -39,6 +41,16 @@ api.use("*", async (c, next) => {
 
   c.set("session", session);
   await next();
+});
+
+api.delete("/session", async (c) => {
+  await endSession(c);
+  return c.body(null, 204);
+});
+
+api.delete("/sessions", async (c) => {
+  await endAllSessions(c);
+  return c.body(null, 204);
 });
 
 api.onError((_err, c) =>
