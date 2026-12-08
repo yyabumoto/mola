@@ -23,7 +23,7 @@ async function deleteVersion(
 }
 
 describe("allocateVersionNumber", () => {
-  it("1 から順に払い出し、次の番号を進める", async () => {
+  it("allocates numbers from 1 in order and advances the next number", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     expect(await allocateVersionNumber(env.DB, id)).toBe(1);
@@ -32,7 +32,7 @@ describe("allocateVersionNumber", () => {
     expect(await nextVersionNumber(id)).toBe(4);
   });
 
-  it("artifact ごとに 1 から数える", async () => {
+  it("counts from 1 for each artifact", async () => {
     const a = randomArtifactId();
     const b = randomArtifactId();
     await insertArtifact(a);
@@ -43,7 +43,7 @@ describe("allocateVersionNumber", () => {
     expect(await allocateVersionNumber(env.DB, b)).toBe(2);
   });
 
-  it("最新の版を削除しても、その番号を再び払い出さない", async () => {
+  it("does not reuse the number of a deleted latest version", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     for (let i = 0; i < 3; i++) {
@@ -54,7 +54,7 @@ describe("allocateVersionNumber", () => {
     expect(await allocateVersionNumber(env.DB, id)).toBe(4);
   });
 
-  it("すべての版を削除しても、番号を 1 に戻さない", async () => {
+  it("does not reset the number to 1 after all versions are deleted", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     for (let i = 0; i < 2; i++) {
@@ -66,7 +66,7 @@ describe("allocateVersionNumber", () => {
     expect(await allocateVersionNumber(env.DB, id)).toBe(3);
   });
 
-  it("同時に払い出しても番号が重複しない", async () => {
+  it("does not allocate duplicate numbers concurrently", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     const numbers = await Promise.all(
@@ -76,7 +76,7 @@ describe("allocateVersionNumber", () => {
     expect(sorted).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   });
 
-  it("存在しない artifact では null を返し、artifacts を変えない", async () => {
+  it("returns null for a missing artifact and leaves artifacts unchanged", async () => {
     const before = await env.DB.prepare(
       "SELECT id, next_version_number FROM artifacts ORDER BY id",
     ).all();
