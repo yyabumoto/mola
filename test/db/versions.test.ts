@@ -32,7 +32,7 @@ async function deleteVersion(
 }
 
 describe("allocateVersionNumber", () => {
-  it("1 から順に払い出し、次の番号を進める", async () => {
+  it("allocates numbers from 1 in order and advances the next number", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     expect(await allocateVersionNumber(env.DB, id)).toBe(1);
@@ -41,7 +41,7 @@ describe("allocateVersionNumber", () => {
     expect(await nextVersionNumber(id)).toBe(4);
   });
 
-  it("artifact ごとに 1 から数える", async () => {
+  it("counts from 1 for each artifact", async () => {
     const a = randomArtifactId();
     const b = randomArtifactId();
     await insertArtifact(a);
@@ -52,7 +52,7 @@ describe("allocateVersionNumber", () => {
     expect(await allocateVersionNumber(env.DB, b)).toBe(2);
   });
 
-  it("最新の版を削除しても、その番号を再び払い出さない", async () => {
+  it("does not reuse the number of a deleted latest version", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     for (let i = 0; i < 3; i++) {
@@ -63,7 +63,7 @@ describe("allocateVersionNumber", () => {
     expect(await allocateVersionNumber(env.DB, id)).toBe(4);
   });
 
-  it("すべての版を削除しても、番号を 1 に戻さない", async () => {
+  it("does not reset the number to 1 after all versions are deleted", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     for (let i = 0; i < 2; i++) {
@@ -75,7 +75,7 @@ describe("allocateVersionNumber", () => {
     expect(await allocateVersionNumber(env.DB, id)).toBe(3);
   });
 
-  it("同時に払い出しても番号が重複しない", async () => {
+  it("does not allocate duplicate numbers concurrently", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     const numbers = await Promise.all(
@@ -85,7 +85,7 @@ describe("allocateVersionNumber", () => {
     expect(sorted).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   });
 
-  it("存在しない artifact では null を返し、artifacts を変えない", async () => {
+  it("returns null for a missing artifact and leaves artifacts unchanged", async () => {
     const before = await env.DB.prepare(
       "SELECT id, next_version_number FROM artifacts ORDER BY id",
     ).all();
@@ -126,7 +126,7 @@ describe("registerVersion", () => {
     };
   }
 
-  it("versions に行を作り、登録待ちの行を消し、成果物の updated_at を進める", async () => {
+  it("inserts the versions row, deletes the pending row and advances the artifact's updated_at", async () => {
     const id = await artifactWithPending(1);
     expect(await registerVersion(env.DB, id, 1, "first", NOW + 1)).toEqual({
       ok: true,
@@ -148,7 +148,7 @@ describe("registerVersion", () => {
     });
   });
 
-  it("登録済みの番号をもう一度登録すると最初の版を返し、何も変えない", async () => {
+  it("returns the first version without changing anything when a registered number is registered again", async () => {
     const id = await artifactWithPending(1);
     await registerVersion(env.DB, id, 1, "first", NOW + 1);
     const before = await snapshot(id);
@@ -166,7 +166,7 @@ describe("registerVersion", () => {
     expect(await snapshot(id)).toEqual(before);
   });
 
-  it("期限切れの番号は not-found で、何も変えない", async () => {
+  it("returns not-found without changing anything for an expired number", async () => {
     const id = await artifactWithPending(1);
     const before = await snapshot(id);
     expect(await registerVersion(env.DB, id, 1, null, NOW + DAY)).toEqual({
@@ -176,7 +176,7 @@ describe("registerVersion", () => {
     expect(await snapshot(id)).toEqual(before);
   });
 
-  it("一度も開始していない番号は not-found", async () => {
+  it("returns not-found for a number that was never started", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     await allocateVersionNumber(env.DB, id);
@@ -192,7 +192,7 @@ describe("registerVersion", () => {
     expect(await snapshot(id)).toEqual(before);
   });
 
-  it("登録した後に削除した番号は not-found で、versions に行を作らない", async () => {
+  it("returns not-found for a number deleted after registration without inserting a versions row", async () => {
     const id = await artifactWithPending(1);
     await registerVersion(env.DB, id, 1, null, NOW + 1);
     await deleteVersion(id, 1);
@@ -207,7 +207,7 @@ describe("registerVersion", () => {
     });
   });
 
-  it("ゴミ箱の成果物は artifact-trashed で、登録待ちの行は残る", async () => {
+  it("returns artifact-trashed for an artifact in the trash, keeping the pending row", async () => {
     const id = await artifactWithPending(1);
     await trashArtifact(id);
     const before = await snapshot(id);
@@ -218,7 +218,7 @@ describe("registerVersion", () => {
     expect(await snapshot(id)).toEqual(before);
   });
 
-  it("より大きい番号が登録済みなら newer-version-exists で、登録待ちの行は残る", async () => {
+  it("returns newer-version-exists when a higher number is registered, keeping the pending row", async () => {
     const id = await artifactWithPending(2);
     await registerVersion(env.DB, id, 2, null, NOW + 1);
     const before = await snapshot(id);
@@ -229,7 +229,7 @@ describe("registerVersion", () => {
     expect(await snapshot(id)).toEqual(before);
   });
 
-  it("より大きい番号が登録された後に削除されていれば登録できる", async () => {
+  it("registers when a higher number was registered and then deleted", async () => {
     const id = await artifactWithPending(2);
     await registerVersion(env.DB, id, 2, null, NOW + 1);
     await deleteVersion(id, 2);
@@ -237,13 +237,13 @@ describe("registerVersion", () => {
     expect(result).toMatchObject({ ok: true, alreadyRegistered: false });
   });
 
-  it("存在しない成果物は not-found", async () => {
+  it("returns not-found for a missing artifact", async () => {
     expect(
       await registerVersion(env.DB, randomArtifactId(), 1, null, NOW),
     ).toEqual({ ok: false, reason: "not-found" });
   });
 
-  it("同じ番号を同時に登録すると、登録するのは 1 つだけ", async () => {
+  it("registers only one of concurrent registrations of the same number", async () => {
     const id = await artifactWithPending(1);
     const results = await Promise.all(
       Array.from({ length: 5 }, (_, i) =>
@@ -259,7 +259,7 @@ describe("registerVersion", () => {
     expect(versions).toHaveLength(1);
   });
 
-  it("何も入らず、どの理由にも当たらないときは Error を投げる", async () => {
+  it("throws Error when nothing is inserted and no reason applies", async () => {
     const id = await artifactWithPending(1);
     let calls = 0;
     // The first batch, the registration, is answered without running it.

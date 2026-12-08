@@ -49,7 +49,7 @@ async function keysOf(artifactId: string): Promise<string[]> {
 }
 
 describe("startVersion", () => {
-  it("番号を割り当て、登録待ちの行と版マーカーを作る", async () => {
+  it("allocates a number and creates the pending row and the version marker", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     expect(await startVersion(env.DB, env.BUCKET, id, NOW)).toEqual({
@@ -67,7 +67,7 @@ describe("startVersion", () => {
     expect(second.ok && second.pending.number).toBe(2);
   });
 
-  it("版マーカーがすでにある番号を飛ばす", async () => {
+  it("skips a number that already has a version marker", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     await env.BUCKET.put(`${id}/1`, "");
@@ -78,7 +78,7 @@ describe("startVersion", () => {
     expect(await nextVersionNumber(id)).toBe(4);
   });
 
-  it("存在しない成果物と形式が不正な ID では not-found で、R2 に何も作らない", async () => {
+  it("returns not-found for a missing artifact and a malformed ID without creating anything in R2", async () => {
     const id = randomArtifactId();
     expect(await startVersion(env.DB, env.BUCKET, id, NOW)).toEqual({
       ok: false,
@@ -91,7 +91,7 @@ describe("startVersion", () => {
     });
   });
 
-  it("ゴミ箱の成果物では artifact-trashed で、番号も行も R2 のオブジェクトも使わない", async () => {
+  it("returns artifact-trashed for an artifact in the trash without using a number, a row or an R2 object", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     await trashArtifact(id);
@@ -104,7 +104,7 @@ describe("startVersion", () => {
     expect(await keysOf(id)).toEqual([]);
   });
 
-  it("確認の後にゴミ箱へ移されると artifact-trashed で、版マーカーだけが残る", async () => {
+  it("returns artifact-trashed when the artifact is moved to the trash after the check, leaving only the version marker", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     // allocateVersionNumber is the only caller of batch in startVersion.
@@ -123,7 +123,7 @@ describe("startVersion", () => {
     expect(await keysOf(id)).toEqual([`${id}/1`]);
   });
 
-  it("版マーカーの作成が例外を投げるとそのまま投げ、行を作らない", async () => {
+  it("rethrows an error from creating the version marker without creating a row", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     const bucket = wrap(env.BUCKET, {
@@ -139,7 +139,7 @@ describe("startVersion", () => {
     expect(next.ok && next.pending.number).toBe(2);
   });
 
-  it("行の追加が例外を投げるとそのまま投げ、版マーカーは残り、その番号は登録待ちにならない", async () => {
+  it("rethrows an error from inserting the row, keeping the version marker and leaving the number not pending", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     const db = wrap(env.DB, {
@@ -159,7 +159,7 @@ describe("startVersion", () => {
     });
   });
 
-  it("同時に開始すると別々の番号になり、それぞれに行と版マーカーがある", async () => {
+  it("gives concurrent starts different numbers, each with a row and a version marker", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     const results = await Promise.all(
@@ -177,7 +177,7 @@ describe("startVersion", () => {
     );
   });
 
-  it("登録して削除した番号は登録待ちに戻らず、カウンターが戻っても飛ばす", async () => {
+  it("never makes a registered and deleted number pending again, skipping it even after the counter is rolled back", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     const started = await startVersion(env.DB, env.BUCKET, id, NOW);

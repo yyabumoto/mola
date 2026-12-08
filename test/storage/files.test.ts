@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { contentTypeFor, isValidFilePath } from "../../src/storage/files";
 
 describe("contentTypeFor", () => {
-  it("表のすべての拡張子に対応する Content-Type を返す", () => {
+  it("returns the Content-Type for every extension in the table", () => {
     const expected: [string, string][] = [
       ["index.html", "text/html; charset=utf-8"],
       ["index.htm", "text/html; charset=utf-8"],
@@ -27,18 +27,18 @@ describe("contentTypeFor", () => {
     }
   });
 
-  it("拡張子の大文字小文字を区別しない", () => {
+  it("ignores the case of the extension", () => {
     expect(contentTypeFor("INDEX.HTML")).toBe("text/html; charset=utf-8");
     expect(contentTypeFor("a.Png")).toBe("image/png");
   });
 
-  it("ディレクトリを含むパスでも最後のセグメントの拡張子で決める", () => {
+  it("uses the extension of the last segment in a path with directories", () => {
     expect(contentTypeFor("assets.css/app.js")).toBe(
       "text/javascript; charset=utf-8",
     );
   });
 
-  it("表にない拡張子と拡張子のないパスでは null を返す", () => {
+  it("returns null for an unknown extension or a path without one", () => {
     for (const path of ["a.exe", "a.wasm", "a.map", "LICENSE", "a.tar.gz"]) {
       expect(contentTypeFor(path), path).toBeNull();
     }
@@ -46,7 +46,7 @@ describe("contentTypeFor", () => {
 });
 
 describe("isValidFilePath", () => {
-  it("セグメントの並びとして正しいパスを有効とする", () => {
+  it("accepts a path that is a valid sequence of segments", () => {
     for (const path of [
       "index.html",
       "assets/app.js",
@@ -57,7 +57,7 @@ describe("isValidFilePath", () => {
     }
   });
 
-  it("空のセグメント、. と .. のセグメント、バックスラッシュを含むパスを無効とする", () => {
+  it("rejects paths with empty, . or .. segments or backslashes", () => {
     for (const path of [
       "",
       "/a",
@@ -73,7 +73,7 @@ describe("isValidFilePath", () => {
     }
   });
 
-  it("制御文字と対になっていないサロゲートを含むパスを無効とする", () => {
+  it("rejects paths with control characters or unpaired surrogates", () => {
     for (const path of [
       "a\u0000b",
       "a\nb",
@@ -85,7 +85,7 @@ describe("isValidFilePath", () => {
     }
   });
 
-  it("UTF-8 で 986 バイトちょうどは有効、987 バイトは無効とする", () => {
+  it("accepts exactly 986 UTF-8 bytes and rejects 987", () => {
     // 3 bytes per character in UTF-8.
     const multibyte = "あ".repeat(328);
     expect(isValidFilePath("a".repeat(986))).toBe(true);

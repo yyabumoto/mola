@@ -4,20 +4,20 @@ import { getArtifactState } from "../../src/db/artifacts";
 import { insertArtifact, randomArtifactId, trashArtifact } from "../helpers";
 
 describe("getArtifactState", () => {
-  it("ゴミ箱にない成果物では active", async () => {
+  it("returns active for an artifact not in the trash", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     expect(await getArtifactState(env.DB, id)).toBe("active");
   });
 
-  it("ゴミ箱の成果物では trashed", async () => {
+  it("returns trashed for an artifact in the trash", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     await trashArtifact(id);
     expect(await getArtifactState(env.DB, id)).toBe("trashed");
   });
 
-  it("存在しない成果物と、形式が不正な ID では not-found", async () => {
+  it("returns not-found for a missing artifact and a malformed ID", async () => {
     expect(await getArtifactState(env.DB, randomArtifactId())).toBe(
       "not-found",
     );

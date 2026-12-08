@@ -49,7 +49,7 @@ async function pendingRows(artifactId: string): Promise<unknown[]> {
 }
 
 describe("insertPendingVersion", () => {
-  it("割り当てた番号の行を作り、期限は 24 時間後", async () => {
+  it("inserts a row for an allocated number that expires 24 hours later", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     const marker = await newMarker(id);
@@ -65,7 +65,7 @@ describe("insertPendingVersion", () => {
     ]);
   });
 
-  it("ゴミ箱の成果物では null を返し、行を作らない", async () => {
+  it("returns null without inserting a row for an artifact in the trash", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     const marker = await newMarker(id);
@@ -74,7 +74,7 @@ describe("insertPendingVersion", () => {
     expect(await pendingRows(id)).toEqual([]);
   });
 
-  it("存在しない成果物では null", async () => {
+  it("returns null for a missing artifact", async () => {
     const id = randomArtifactId();
     const marker = await createVersionMarker(env.BUCKET, id, 1);
     expect(
@@ -83,7 +83,7 @@ describe("insertPendingVersion", () => {
     expect(await pendingRows(id)).toEqual([]);
   });
 
-  it("まだ割り当てていない番号では null", async () => {
+  it("returns null for a number not yet allocated", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     await allocateVersionNumber(env.DB, id);
@@ -96,7 +96,7 @@ describe("insertPendingVersion", () => {
     expect(await pendingRows(id)).toEqual([]);
   });
 
-  it("同じ番号の行がすでにあると null を返し、既存の行を変えない", async () => {
+  it("returns null without changing the existing row when the number already has a row", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     const marker = await newMarker(id);
@@ -109,7 +109,7 @@ describe("insertPendingVersion", () => {
     ]);
   });
 
-  it("登録済みの番号では null", async () => {
+  it("returns null for a registered number", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     const number = (await allocateVersionNumber(env.DB, id)) as number;
@@ -120,7 +120,7 @@ describe("insertPendingVersion", () => {
     expect(await pendingRows(id)).toEqual([]);
   });
 
-  it("番号とオブジェクトリテラルでは呼べない", () => {
+  it("cannot be called with an object literal instead of a NewVersionMarker", () => {
     // Never called: npm run typecheck checks that the call is a type error.
     const call = () =>
       // @ts-expect-error A NewVersionMarker comes only from createVersionMarker.
@@ -138,7 +138,7 @@ describe("getPendingVersion", () => {
     return { id, number: marker.version };
   }
 
-  it("期限内の行があれば pending と行の値を返す", async () => {
+  it("returns pending with the row's values for an unexpired row", async () => {
     const { id, number } = await startedVersion();
     expect(await getPendingVersion(env.DB, id, number, NOW + 1)).toEqual({
       status: "pending",
@@ -151,7 +151,7 @@ describe("getPendingVersion", () => {
     });
   });
 
-  it("expires_at ちょうどとそれ以降では not-found、その 1 ミリ秒前では pending", async () => {
+  it("returns not-found at and after expires_at, and pending one millisecond before", async () => {
     const { id, number } = await startedVersion();
     expect(
       (await getPendingVersion(env.DB, id, number, NOW + DAY - 1)).status,
@@ -164,7 +164,7 @@ describe("getPendingVersion", () => {
     });
   });
 
-  it("一度も開始していない番号では not-found", async () => {
+  it("returns not-found for a number that was never started", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     await allocateVersionNumber(env.DB, id);
@@ -176,7 +176,7 @@ describe("getPendingVersion", () => {
     });
   });
 
-  it("登録済みの番号では not-found", async () => {
+  it("returns not-found for a registered number", async () => {
     const { id, number } = await startedVersion();
     await registerVersion(env.DB, id, number, null, NOW + 1);
     expect(await getPendingVersion(env.DB, id, number, NOW + 2)).toEqual({
@@ -184,7 +184,7 @@ describe("getPendingVersion", () => {
     });
   });
 
-  it("登録した後に削除した番号では not-found", async () => {
+  it("returns not-found for a number deleted after registration", async () => {
     const { id, number } = await startedVersion();
     await registerVersion(env.DB, id, number, null, NOW + 1);
     await env.DB.prepare(
@@ -197,7 +197,7 @@ describe("getPendingVersion", () => {
     });
   });
 
-  it("ゴミ箱の成果物では、行が期限内でも artifact-trashed", async () => {
+  it("returns artifact-trashed for an artifact in the trash even with an unexpired row", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     await allocateVersionNumber(env.DB, id);
@@ -208,7 +208,7 @@ describe("getPendingVersion", () => {
     });
   });
 
-  it("存在しない成果物では not-found", async () => {
+  it("returns not-found for a missing artifact", async () => {
     expect(await getPendingVersion(env.DB, randomArtifactId(), 1, NOW)).toEqual(
       { status: "not-found" },
     );
