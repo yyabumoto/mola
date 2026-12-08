@@ -1,7 +1,16 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { allocateVersionNumber } from "../../src/db/versions";
-import { insertArtifact, insertVersion, randomArtifactId } from "../helpers";
+import { allocateVersionNumber, registerVersion } from "../../src/db/versions";
+import {
+  insertArtifact,
+  insertPendingRow,
+  insertVersion,
+  randomArtifactId,
+  trashArtifact,
+} from "../helpers";
+
+const NOW = 1_800_000_000_000;
+const DAY = 24 * 60 * 60 * 1000;
 
 async function nextVersionNumber(artifactId: string): Promise<unknown> {
   return env.DB.prepare(
@@ -85,5 +94,198 @@ describe("allocateVersionNumber", () => {
       "SELECT id, next_version_number FROM artifacts ORDER BY id",
     ).all();
     expect(after.results).toEqual(before.results);
+  });
+});
+
+describe("registerVersion", () => {
+  /** An artifact with count allocated numbers, each recorded as pending at NOW. */
+  async function artifactWithPending(count: number): Promise<string> {
+    const id = randomArtifactId();
+    await insertArtifact(id);
+    for (let i = 0; i < count; i++) {
+      const number = (await allocateVersionNumber(env.DB, id)) as number;
+      await insertPendingRow(id, number, NOW, NOW + DAY);
+    }
+    return id;
+  }
+
+  async function snapshot(id: string): Promise<unknown> {
+    const [artifact, versions, pending] = await env.DB.batch([
+      env.DB.prepare("SELECT updated_at FROM artifacts WHERE id = ?1").bind(id),
+      env.DB.prepare(
+        "SELECT number, note, created_at, updated_at FROM versions WHERE artifact_id = ?1 ORDER BY number",
+      ).bind(id),
+      env.DB.prepare(
+        "SELECT number, created_at, expires_at FROM pending_versions WHERE artifact_id = ?1 ORDER BY number",
+      ).bind(id),
+    ]);
+    return {
+      updatedAt: (artifact.results[0] as { updated_at: number }).updated_at,
+      versions: versions.results,
+      pending: pending.results,
+    };
+  }
+
+  it("versions に行を作り、登録待ちの行を消し、成果物の updated_at を進める", async () => {
+    const id = await artifactWithPending(1);
+    expect(await registerVersion(env.DB, id, 1, "first", NOW + 1)).toEqual({
+      ok: true,
+      version: {
+        artifactId: id,
+        number: 1,
+        note: "first",
+        createdAt: NOW + 1,
+        updatedAt: NOW + 1,
+      },
+      alreadyRegistered: false,
+    });
+    expect(await snapshot(id)).toEqual({
+      updatedAt: NOW + 1,
+      versions: [
+        { number: 1, note: "first", created_at: NOW + 1, updated_at: NOW + 1 },
+      ],
+      pending: [],
+    });
+  });
+
+  it("登録済みの番号をもう一度登録すると最初の版を返し、何も変えない", async () => {
+    const id = await artifactWithPending(1);
+    await registerVersion(env.DB, id, 1, "first", NOW + 1);
+    const before = await snapshot(id);
+    expect(await registerVersion(env.DB, id, 1, "second", NOW + 2)).toEqual({
+      ok: true,
+      version: {
+        artifactId: id,
+        number: 1,
+        note: "first",
+        createdAt: NOW + 1,
+        updatedAt: NOW + 1,
+      },
+      alreadyRegistered: true,
+    });
+    expect(await snapshot(id)).toEqual(before);
+  });
+
+  it("期限切れの番号は not-found で、何も変えない", async () => {
+    const id = await artifactWithPending(1);
+    const before = await snapshot(id);
+    expect(await registerVersion(env.DB, id, 1, null, NOW + DAY)).toEqual({
+      ok: false,
+      reason: "not-found",
+    });
+    expect(await snapshot(id)).toEqual(before);
+  });
+
+  it("一度も開始していない番号は not-found", async () => {
+    const id = randomArtifactId();
+    await insertArtifact(id);
+    await allocateVersionNumber(env.DB, id);
+    const before = await snapshot(id);
+    expect(await registerVersion(env.DB, id, 1, null, NOW)).toEqual({
+      ok: false,
+      reason: "not-found",
+    });
+    expect(await registerVersion(env.DB, id, 2, null, NOW)).toEqual({
+      ok: false,
+      reason: "not-found",
+    });
+    expect(await snapshot(id)).toEqual(before);
+  });
+
+  it("登録した後に削除した番号は not-found で、versions に行を作らない", async () => {
+    const id = await artifactWithPending(1);
+    await registerVersion(env.DB, id, 1, null, NOW + 1);
+    await deleteVersion(id, 1);
+    expect(await registerVersion(env.DB, id, 1, null, NOW + 2)).toEqual({
+      ok: false,
+      reason: "not-found",
+    });
+    expect(await snapshot(id)).toEqual({
+      updatedAt: NOW + 1,
+      versions: [],
+      pending: [],
+    });
+  });
+
+  it("ゴミ箱の成果物は artifact-trashed で、登録待ちの行は残る", async () => {
+    const id = await artifactWithPending(1);
+    await trashArtifact(id);
+    const before = await snapshot(id);
+    expect(await registerVersion(env.DB, id, 1, null, NOW + 1)).toEqual({
+      ok: false,
+      reason: "artifact-trashed",
+    });
+    expect(await snapshot(id)).toEqual(before);
+  });
+
+  it("より大きい番号が登録済みなら newer-version-exists で、登録待ちの行は残る", async () => {
+    const id = await artifactWithPending(2);
+    await registerVersion(env.DB, id, 2, null, NOW + 1);
+    const before = await snapshot(id);
+    expect(await registerVersion(env.DB, id, 1, null, NOW + 2)).toEqual({
+      ok: false,
+      reason: "newer-version-exists",
+    });
+    expect(await snapshot(id)).toEqual(before);
+  });
+
+  it("より大きい番号が登録された後に削除されていれば登録できる", async () => {
+    const id = await artifactWithPending(2);
+    await registerVersion(env.DB, id, 2, null, NOW + 1);
+    await deleteVersion(id, 2);
+    const result = await registerVersion(env.DB, id, 1, null, NOW + 2);
+    expect(result).toMatchObject({ ok: true, alreadyRegistered: false });
+  });
+
+  it("存在しない成果物は not-found", async () => {
+    expect(
+      await registerVersion(env.DB, randomArtifactId(), 1, null, NOW),
+    ).toEqual({ ok: false, reason: "not-found" });
+  });
+
+  it("同じ番号を同時に登録すると、登録するのは 1 つだけ", async () => {
+    const id = await artifactWithPending(1);
+    const results = await Promise.all(
+      Array.from({ length: 5 }, (_, i) =>
+        registerVersion(env.DB, id, 1, `note ${i}`, NOW + 1),
+      ),
+    );
+    const registered = results.filter(
+      (result) => result.ok && !result.alreadyRegistered,
+    );
+    expect(registered).toHaveLength(1);
+    expect(results.every((result) => result.ok)).toBe(true);
+    const { versions } = (await snapshot(id)) as { versions: unknown[] };
+    expect(versions).toHaveLength(1);
+  });
+
+  it("何も入らず、どの理由にも当たらないときは Error を投げる", async () => {
+    const id = await artifactWithPending(1);
+    let calls = 0;
+    // The first batch, the registration, is answered without running it.
+    const db = new Proxy(env.DB, {
+      get(target, property) {
+        if (property === "batch") {
+          return (statements: D1PreparedStatement[]) => {
+            calls++;
+            if (calls === 1) {
+              return Promise.resolve(
+                statements.map(() => ({
+                  success: true,
+                  results: [],
+                  meta: { changes: 0 },
+                })),
+              );
+            }
+            return target.batch(statements);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    await expect(registerVersion(db, id, 1, null, NOW + 1)).rejects.toThrow(
+      Error,
+    );
   });
 });

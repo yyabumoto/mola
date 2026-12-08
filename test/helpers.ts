@@ -28,6 +28,12 @@ export async function insertVersion(
     .run();
 }
 
+export async function trashArtifact(id: string): Promise<void> {
+  await env.DB.prepare("UPDATE artifacts SET trashed_at = ?2 WHERE id = ?1")
+    .bind(id, Date.now())
+    .run();
+}
+
 /** Inserts a pending_versions row directly, without checking the artifact or the number. */
 export async function insertPendingRow(
   artifactId: string,
