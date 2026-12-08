@@ -84,9 +84,18 @@ A number can receive files and be registered only while it has a row in `pending
 
 The functions are in `src/db/pending-versions.ts` and `src/db/versions.ts`. Each takes the current time as an argument, in Unix milliseconds, and compares it with `expires_at`.
 
-### Recording
+### Starting
+
+`startVersion` in `src/services/versions.ts` starts a version in this order:
+
+1. `getArtifactState` reads whether the artifact exists and whether it is in the trash. If it does not exist or is in the trash, starting is refused here, without allocating a number or writing to R2.
+2. `allocateVersionNumber` allocates a number.
+3. `createVersionMarker` creates the version marker in R2 ([Writing a version](storage.md#writing-a-version)). If the marker already exists, the number has been used in storage, and starting goes back to step 2 with the next number.
+4. `insertPendingVersion` inserts the row, only if the artifact is not in the trash.
 
 `insertPendingVersion` inserts the row only if the artifact exists and is not in the trash, the number has been allocated, and the number has no pending or registered version. It takes the value that `createVersionMarker` returns when it has just created a marker ([Writing a version](storage.md#writing-a-version)), not a version number. The database has no record of deleted versions, so the conditions of the insert alone would accept a number that was registered and then deleted. Every number that has been started, registered or deleted has a marker in R2, so `createVersionMarker` returns that value only for a number never used before, and no code can record a pending version for any other number without bypassing the type.
+
+The row is inserted last, so every pending version has a version marker, and a failure after step 1 leaves at most an allocated number and a marker, which become a gap. If the artifact is moved to the trash after step 1, step 4 inserts nothing and starting is refused; the number and the marker become a gap. Such a marker is written during the same request as the move, long before the artifact can be permanently deleted ([Deleting](storage.md#deleting)).
 
 ### Registering
 
@@ -136,12 +145,14 @@ Restoring D1 with Time Travel makes version numbers allocated after the restore 
 | Pending versions are stored in their own table, `pending_versions`. | Without a record, a pending version and a deleted version look the same: neither has a `versions` row and both keep their version marker in R2, so files could be uploaded and registered again under a deleted number. A separate table keeps `versions` to registered versions only. |
 | Whether a number can receive files or be registered is decided by `pending_versions` alone, not by R2. | Version markers remain after a version is deleted, so they cannot tell a deleted version from a pending one. |
 | A pending row is inserted only with the proof returned by `createVersionMarker`, not with a version number. | The database cannot tell a deleted number from an allocated one, while a newly created marker shows that the number has never been used, also after the database is restored to an earlier time. Requiring that value in the function's signature keeps any caller from recording a pending version for a deleted or registered number, instead of relying on every caller to pass only fresh numbers. |
+| Starting creates the version marker before inserting the pending row. | Every pending version then has a marker, and a failure between the steps leaves only a gap. Inserting the row first would leave a pending row for a number whose marker belongs to an earlier use when the number has to be skipped, until the row is deleted again. |
+| Starting reads whether the artifact is in the trash before allocating a number, and checks it again when inserting the pending row. | The first check keeps an artifact in the trash from getting new numbers or objects in R2, so permanent deletion, which lists the artifact's objects once, never runs alongside a start ([Deleting](storage.md#deleting)). `allocateVersionNumber` does not look at the trash, and the artifact can be moved to the trash after the first check, so the insert checks again; an artifact moved in between keeps the allocated number and marker as a gap, which is allowed ([Versioning](overview.md#versioning)). |
 | Registration checks its conditions in the `WHERE` clause of the insert in one `batch()`. | The checks and the writes cannot be separated by another request, without relying on undocumented behaviour such as `changes()` inside a batch. |
 | A version with a higher number that has been deleted does not block registration. | The check keeps the version registered last the latest one ([Register a version](api.md#register-a-version)). After the higher version is deleted, the registered version is the highest remaining one. |
 | The current time is passed to the query functions. | Tests can check expiry without waiting, and every check in one request uses the same time. |
 | Expired pending rows are kept, and no job deletes them. | They are few and are deleted with their artifact. Deleting them would add a scheduled job without changing any result. |
 | `expires_at` is stored, not computed from `created_at`. | The expiry returned when the version was started stays valid if the lifetime changes. |
-| Query functions are written in `src/db/` together with the features that use them. | The rule that numbers are never reused and the pending-version checks need code outside the schema. Keeping `src/db/` and `src/storage/` to one service each lets each be tested on its own binding. |
+| Query functions are written in `src/db/` together with the features that use them, and steps that use both the database and R2 are in `src/services/`. | The rule that numbers are never reused and the pending-version checks need code outside the schema. Keeping `src/db/` and `src/storage/` to one service each lets each be tested on its own binding. |
 | `versions` has `updated_at`. | [Metadata](overview.md#metadata) records created and updated times for both artifacts and versions, and the version note can be edited. "A version is immutable once registered" refers to its files. Adding a not-null column later to a table that has rows needs a default or a table rebuild. |
 | Timestamps are Unix milliseconds with no column defaults. | Integer comparison is enough for the trash retention. A default would need an SQL time function whose availability depends on D1's SQLite version. |
 | All tables are `STRICT`, with CHECK constraints for the artifact ID format, the visibility values and the number ranges. | D1 recommends `STRICT` tables. The checks keep rows with malformed IDs or unknown visibility values out of the database. Whether an empty title is allowed is left to registration-time validation. |

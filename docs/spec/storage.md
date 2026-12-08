@@ -27,7 +27,7 @@ A version is written while it is pending ([Adding a version](api.md#adding-a-ver
 `putVersionFile(bucket, artifactId, version, path, body)` writes one file:
 
 1. It validates the arguments: the artifact ID format, a version number that is a positive safe integer, a path that follows the [file path](overview.md#file-paths) rules and has an [allowed type](overview.md#file-types), and a body that is an `ArrayBuffer`, an `ArrayBufferView`, a string or a `Blob`. If any check fails, it throws `TypeError` without calling R2. User input is validated before this point, so an invalid argument here is a bug in the caller.
-2. It reads the version marker with `head`. If there is none, it throws `Error` and writes nothing. A version receives files only after it has been started, which creates its marker, so a missing marker is a bug in the caller.
+2. It reads the version marker with `head`. If there is none, it throws `Error` and writes nothing. Every pending version has a marker ([Pending versions](database.md#pending-versions)), so a missing marker is a bug in the caller.
 3. It writes the file with `If-None-Match: *` and with `httpMetadata.contentType` set from the path, and returns `{ ok: true, file }` with the path and size.
 4. If the key already exists, `put` returns `null` and nothing is written. It reads the existing object with `head` and returns `{ ok: false, reason: "file-exists", file }` with its size, so the caller can tell an upload sent again from a different file ([Upload a file](api.md#upload-a-file)).
 
