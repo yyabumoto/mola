@@ -15,8 +15,8 @@ function insertArtifactWith(
     .run();
 }
 
-describe("スキーマ", () => {
-  it("artifacts と versions の表がある", async () => {
+describe("schema", () => {
+  it("has the artifacts and versions tables", async () => {
     const { results } = await env.DB.prepare(
       "SELECT name FROM sqlite_master WHERE type = 'table'",
     ).all<{ name: string }>();
@@ -26,7 +26,7 @@ describe("スキーマ", () => {
   });
 
   describe("artifacts", () => {
-    it("必須列だけで入れると既定値が入る", async () => {
+    it("fills defaults when only required columns are inserted", async () => {
       const id = randomArtifactId();
       await insertArtifact(id);
       const row = await env.DB.prepare(
@@ -42,28 +42,28 @@ describe("スキーマ", () => {
       });
     });
 
-    it("visibility に private と public 以外を入れられない", async () => {
+    it("rejects visibility values other than private and public", async () => {
       await expect(
         insertArtifactWith(randomArtifactId(), "Title", "unlisted"),
       ).rejects.toThrow(/constraint failed/);
     });
 
     it.each([
-      ["19 文字", "xfhyrmwfppn8yh83svp"],
-      ["21 文字", "xfhyrmwfppn8yh83svpga"],
-      ["大文字を含む", "Xfhyrmwfppn8yh83svpg"],
-      ["i を含む", "ifhyrmwfppn8yh83svpg"],
-      ["l を含む", "lfhyrmwfppn8yh83svpg"],
-      ["o を含む", "ofhyrmwfppn8yh83svpg"],
-      ["u を含む", "ufhyrmwfppn8yh83svpg"],
-      ["記号を含む", "-fhyrmwfppn8yh83svpg"],
-    ])("ID が %s と入れられない", async (_, id) => {
+      ["of 19 characters", "xfhyrmwfppn8yh83svp"],
+      ["of 21 characters", "xfhyrmwfppn8yh83svpga"],
+      ["containing uppercase", "Xfhyrmwfppn8yh83svpg"],
+      ["containing i", "ifhyrmwfppn8yh83svpg"],
+      ["containing l", "lfhyrmwfppn8yh83svpg"],
+      ["containing o", "ofhyrmwfppn8yh83svpg"],
+      ["containing u", "ufhyrmwfppn8yh83svpg"],
+      ["containing a symbol", "-fhyrmwfppn8yh83svpg"],
+    ])("rejects an ID %s", async (_, id) => {
       await expect(insertArtifactWith(id, "Title")).rejects.toThrow(
         /constraint failed/,
       );
     });
 
-    it("形式どおりの ID を入れられる", async () => {
+    it("accepts a well-formed ID", async () => {
       await insertArtifactWith("xfhyrmwfppn8yh83svpg", "Title");
       const row = await env.DB.prepare("SELECT id FROM artifacts WHERE id = ?1")
         .bind("xfhyrmwfppn8yh83svpg")
@@ -71,13 +71,13 @@ describe("スキーマ", () => {
       expect(row).toEqual({ id: "xfhyrmwfppn8yh83svpg" });
     });
 
-    it("title が NULL だと入れられない", async () => {
+    it("rejects a NULL title", async () => {
       await expect(
         insertArtifactWith(randomArtifactId(), null),
       ).rejects.toThrow(/constraint failed/);
     });
 
-    it("時刻の列に文字列を入れられない", async () => {
+    it("rejects strings in timestamp columns", async () => {
       await expect(
         env.DB.prepare(
           "INSERT INTO artifacts (id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)",
@@ -89,26 +89,26 @@ describe("スキーマ", () => {
   });
 
   describe("versions", () => {
-    it("存在しない artifact の版を入れられない", async () => {
+    it("rejects a version of a missing artifact", async () => {
       await expect(insertVersion(randomArtifactId(), 1)).rejects.toThrow(
         /constraint failed/,
       );
     });
 
-    it("同じ artifact に同じ番号の版を 2 つ入れられない", async () => {
+    it("rejects two versions with the same number for one artifact", async () => {
       const id = randomArtifactId();
       await insertArtifact(id);
       await insertVersion(id, 1);
       await expect(insertVersion(id, 1)).rejects.toThrow(/constraint failed/);
     });
 
-    it("番号 0 の版を入れられない", async () => {
+    it("rejects version number 0", async () => {
       const id = randomArtifactId();
       await insertArtifact(id);
       await expect(insertVersion(id, 0)).rejects.toThrow(/constraint failed/);
     });
 
-    it("updated_at を省いて版を入れられない", async () => {
+    it("rejects a version without updated_at", async () => {
       const id = randomArtifactId();
       await insertArtifact(id);
       await expect(
@@ -120,7 +120,7 @@ describe("スキーマ", () => {
       ).rejects.toThrow(/constraint failed/);
     });
 
-    it("artifact を削除すると版も消える", async () => {
+    it("deletes versions when their artifact is deleted", async () => {
       const id = randomArtifactId();
       await insertArtifact(id);
       await insertVersion(id, 1);
