@@ -1,6 +1,11 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { insertArtifact, insertVersion, randomArtifactId } from "./helpers";
+import {
+  insertArtifact,
+  insertPendingRow,
+  insertVersion,
+  randomArtifactId,
+} from "./helpers";
 
 function insertArtifactWith(
   id: string,
@@ -130,6 +135,80 @@ describe("スキーマ", () => {
         .run();
       const row = await env.DB.prepare(
         "SELECT count(*) AS count FROM versions WHERE artifact_id = ?1",
+      )
+        .bind(id)
+        .first();
+      expect(row).toEqual({ count: 0 });
+    });
+  });
+
+  describe("pending_versions", () => {
+    const CREATED_AT = 1_700_000_000_000;
+    const EXPIRES_AT = CREATED_AT + 24 * 60 * 60 * 1000;
+
+    it("pending_versions の表がある", async () => {
+      const { results } = await env.DB.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table'",
+      ).all<{ name: string }>();
+      expect(results.map((row) => row.name)).toContain("pending_versions");
+    });
+
+    it("存在しない artifact の登録待ちを入れられない", async () => {
+      await expect(
+        insertPendingRow(randomArtifactId(), 1, CREATED_AT, EXPIRES_AT),
+      ).rejects.toThrow(/constraint failed/);
+    });
+
+    it("同じ artifact の同じ番号を 2 つ入れられない", async () => {
+      const id = randomArtifactId();
+      await insertArtifact(id);
+      await insertPendingRow(id, 1, CREATED_AT, EXPIRES_AT);
+      await expect(
+        insertPendingRow(id, 1, CREATED_AT, EXPIRES_AT),
+      ).rejects.toThrow(/constraint failed/);
+    });
+
+    it("番号 0 を入れられない", async () => {
+      const id = randomArtifactId();
+      await insertArtifact(id);
+      await expect(
+        insertPendingRow(id, 0, CREATED_AT, EXPIRES_AT),
+      ).rejects.toThrow(/constraint failed/);
+    });
+
+    it("expires_at が created_at 以下だと入れられない", async () => {
+      const id = randomArtifactId();
+      await insertArtifact(id);
+      await expect(
+        insertPendingRow(id, 1, CREATED_AT, CREATED_AT),
+      ).rejects.toThrow(/constraint failed/);
+      await expect(
+        insertPendingRow(id, 1, CREATED_AT, CREATED_AT - 1),
+      ).rejects.toThrow(/constraint failed/);
+    });
+
+    it("時刻の列に文字列を入れられない", async () => {
+      const id = randomArtifactId();
+      await insertArtifact(id);
+      await expect(
+        env.DB.prepare(
+          "INSERT INTO pending_versions (artifact_id, number, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)",
+        )
+          .bind(id, 1, CREATED_AT, "tomorrow")
+          .run(),
+      ).rejects.toThrow(/cannot store TEXT value in INTEGER column/);
+    });
+
+    it("artifact を削除すると登録待ちも消える", async () => {
+      const id = randomArtifactId();
+      await insertArtifact(id);
+      await insertPendingRow(id, 1, CREATED_AT, EXPIRES_AT);
+      await insertPendingRow(id, 2, CREATED_AT, EXPIRES_AT);
+      await env.DB.prepare("DELETE FROM artifacts WHERE id = ?1")
+        .bind(id)
+        .run();
+      const row = await env.DB.prepare(
+        "SELECT count(*) AS count FROM pending_versions WHERE artifact_id = ?1",
       )
         .bind(id)
         .first();

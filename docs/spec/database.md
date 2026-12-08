@@ -35,9 +35,20 @@ The primary key is (`artifact_id`, `number`), so an artifact cannot have two ver
 
 Deleting a version deletes its row. Permanently deleting an artifact deletes its versions through the cascade.
 
+### pending_versions
+
+| Column | Type | Constraints | Meaning |
+|---|---|---|---|
+| `artifact_id` | TEXT | Not null. References `artifacts.id` with `ON DELETE CASCADE` | The artifact the pending version belongs to. |
+| `number` | INTEGER | Not null. At least 1 | The version number, allocated from `artifacts.next_version_number`. |
+| `created_at` | INTEGER | Not null | When the version was started. |
+| `expires_at` | INTEGER | Not null. Greater than `created_at` | The end of the pending version's lifetime: `created_at` plus 24 hours ([Adding a version](api.md#adding-a-version)). |
+
+The primary key is (`artifact_id`, `number`). A row exists from when the version is started until it is registered; see [Pending versions](#pending-versions). Permanently deleting an artifact deletes its pending versions through the cascade.
+
 ### Indexes
 
-There are no indexes beyond those of the primary keys. The primary key of `versions` covers listing an artifact's versions and finding the latest one (`MAX(number)`). Purging trashed artifacts scans the whole table, which is cheap at the [assumed scale](platform.md#assumed-scale).
+There are no indexes beyond those of the primary keys. The primary key of `versions` covers listing an artifact's versions and finding the latest one (`MAX(number)`). Pending versions are looked up by their primary key. Purging trashed artifacts scans the whole table, which is cheap at the [assumed scale](platform.md#assumed-scale).
 
 ## Timestamps
 
@@ -67,7 +78,7 @@ The increment and the read are sent in one `batch()`. D1 runs a batch's statemen
 
 ## Pending versions
 
-A pending version ([Guarantees the implementation must keep](platform.md#guarantees-the-implementation-must-keep)) has no row in the database. Its number is allocated from the counter, and the short-lived preview token can carry the artifact ID and the number. The `versions` table therefore holds only registered versions, and queries on it need no condition to exclude pending ones.
+A pending version is a version that has been started and not yet registered ([Adding a version](api.md#adding-a-version)). Each one has a row in `pending_versions`; `versions` holds only registered versions, so queries on it need no condition to exclude pending ones.
 
 ## Migrations
 
@@ -100,11 +111,12 @@ Restoring D1 with Time Travel makes version numbers allocated after the restore 
 
 | Decision | Reason |
 |---|---|
-| Version numbers come from a counter column (`next_version_number`) on `artifacts`. | Keeping a marker row without content for each deleted version and deriving the next number from `MAX(number)` would also keep numbers from being reused. The counter is used instead because a number is needed before registration completes, when the files are uploaded to R2 under it (see [Allocation](#allocation)). With marker rows, that number would have to be reserved by inserting a row for the pending version, and every query on `versions` would need a condition on the row's state. The counter keeps `versions` to registered versions only, and lets the restore procedure mark numbers as used with one statement (see [Point-in-time recovery](#point-in-time-recovery)). |
+| Version numbers come from a counter column (`next_version_number`) on `artifacts`. | Keeping a marker row without content for each deleted version and deriving the next number from `MAX(number)` would also keep numbers from being reused. The counter is used instead because a number is needed before registration completes, when the files are uploaded to R2 under it (see [Allocation](#allocation)). With marker rows, every query on `versions` would need a condition on the row's state. The counter keeps `versions` to registered versions only, and lets the restore procedure mark numbers as used with one statement (see [Point-in-time recovery](#point-in-time-recovery)). |
 | Allocation uses one `batch()` of an UPDATE and a SELECT. | The transaction semantics of `batch()` are documented ([D1 Database API](https://developers.cloudflare.com/d1/worker-api/d1-database/)), so concurrent allocations are safe without relying on undocumented behaviour. |
 | Allocating a number and inserting the version row are separate. | Registration may need the number before it completes, because files are uploaded to R2 under the version number. Registration that allocates and inserts at once can use the same function. |
 | The only query function in the application is `allocateVersionNumber`. | The rule that numbers are never reused needs code outside the schema; other queries are written together with the features that use them. |
-| Pending versions are not stored. | They are served only with a preview token, and requests without one treat them as nonexistent ([Guarantees the implementation must keep](platform.md#guarantees-the-implementation-must-keep)). Storing them would add a condition to every query on `versions`. |
+| Pending versions are stored in their own table, `pending_versions`. | Without a record, a pending version and a deleted version look the same: neither has a `versions` row and both keep their version marker in R2, so files could be uploaded and registered again under a deleted number. A separate table keeps `versions` to registered versions only. |
+| `expires_at` is stored, not computed from `created_at`. | The expiry returned when the version was started stays valid if the lifetime changes. |
 | `versions` has `updated_at`. | [Metadata](overview.md#metadata) records created and updated times for both artifacts and versions, and the version note can be edited. "A version is immutable once registered" refers to its files. Adding a not-null column later to a table that has rows needs a default or a table rebuild. |
 | Timestamps are Unix milliseconds with no column defaults. | Integer comparison is enough for the trash retention. A default would need an SQL time function whose availability depends on D1's SQLite version. |
 | All tables are `STRICT`, with CHECK constraints for the artifact ID format, the visibility values and the number ranges. | D1 recommends `STRICT` tables. The checks keep rows with malformed IDs or unknown visibility values out of the database. Whether an empty title is allowed is left to registration-time validation. |

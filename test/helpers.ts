@@ -27,3 +27,17 @@ export async function insertVersion(
     .bind(artifactId, number, now)
     .run();
 }
+
+/** Inserts a pending_versions row directly, without checking the artifact or the number. */
+export async function insertPendingRow(
+  artifactId: string,
+  number: number,
+  createdAt: number,
+  expiresAt: number,
+): Promise<void> {
+  await env.DB.prepare(
+    "INSERT INTO pending_versions (artifact_id, number, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)",
+  )
+    .bind(artifactId, number, createdAt, expiresAt)
+    .run();
+}
