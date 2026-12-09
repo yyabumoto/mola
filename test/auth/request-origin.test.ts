@@ -8,25 +8,25 @@ function check(method: string, headers: Record<string, string> = {}): boolean {
 }
 
 describe("isSameOriginRequest", () => {
-  it.each(["GET", "HEAD"])("%s はヘッダーがなくても通す", (method) => {
+  it.each(["GET", "HEAD"])("allows %s without headers", (method) => {
     expect(check(method)).toBe(true);
   });
 
   it.each(["POST", "PUT", "PATCH", "DELETE", "OPTIONS"])(
-    "%s で Sec-Fetch-Site: same-origin なら通す",
+    "allows %s with Sec-Fetch-Site: same-origin",
     (method) => {
       expect(check(method, { "Sec-Fetch-Site": "same-origin" })).toBe(true);
     },
   );
 
   it.each(["same-site", "cross-site", "none"])(
-    "Sec-Fetch-Site: %s なら通さない",
+    "refuses Sec-Fetch-Site: %s",
     (value) => {
       expect(check("POST", { "Sec-Fetch-Site": value })).toBe(false);
     },
   );
 
-  it("Sec-Fetch-Site: cross-site なら Origin が一致していても通さない", () => {
+  it("refuses Sec-Fetch-Site: cross-site even with a matching Origin", () => {
     expect(
       check("POST", {
         "Sec-Fetch-Site": "cross-site",
@@ -35,26 +35,26 @@ describe("isSameOriginRequest", () => {
     ).toBe(false);
   });
 
-  it("Sec-Fetch-Site がなく Origin が一致すれば通す", () => {
+  it("allows a matching Origin without Sec-Fetch-Site", () => {
     expect(check("POST", { Origin: "https://mola.example.workers.dev" })).toBe(
       true,
     );
   });
 
   it.each([
-    ["スキーム違い", "http://mola.example.workers.dev"],
-    ["ポート違い", "https://mola.example.workers.dev:8443"],
-    ["ホスト違い", "https://mola.example.workers.dev.attacker.test"],
-    ["同じアカウントの別の Worker", "https://other.example.workers.dev"],
-  ])("Sec-Fetch-Site がなく Origin が%sなら通さない", (_, origin) => {
+    ["a different scheme", "http://mola.example.workers.dev"],
+    ["a different port", "https://mola.example.workers.dev:8443"],
+    ["a different host", "https://mola.example.workers.dev.attacker.test"],
+    ["another Worker of the same account", "https://other.example.workers.dev"],
+  ])("refuses an Origin with %s without Sec-Fetch-Site", (_, origin) => {
     expect(check("POST", { Origin: origin })).toBe(false);
   });
 
-  it("Sec-Fetch-Site がなく Origin: null なら通さない", () => {
+  it("refuses Origin: null without Sec-Fetch-Site", () => {
     expect(check("POST", { Origin: "null" })).toBe(false);
   });
 
-  it("Sec-Fetch-Site も Origin もなければ通さない", () => {
+  it("refuses a request with neither Sec-Fetch-Site nor Origin", () => {
     expect(check("POST")).toBe(false);
   });
 });

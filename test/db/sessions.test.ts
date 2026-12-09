@@ -13,8 +13,8 @@ const NOW = 1_800_000_000_000;
 const HOUR = 60 * 60 * 1000;
 const IDLE = HOUR;
 
-describe("insertSession と findSession", () => {
-  it("入れた行を取れる", async () => {
+describe("insertSession and findSession", () => {
+  it("finds an inserted row", async () => {
     const idHash = randomIdHash();
     await insertSession(env.DB, idHash, "passkey", NOW, NOW + 24 * HOUR, IDLE);
     expect(await findSession(env.DB, idHash, NOW, IDLE)).toEqual({
@@ -25,7 +25,7 @@ describe("insertSession と findSession", () => {
     });
   });
 
-  it("全体の期限ちょうどでは返さず、1 ミリ秒前なら返す", async () => {
+  it("returns the row 1 ms before the overall timeout and not at it", async () => {
     const idHash = randomIdHash();
     await insertSessionRow(idHash, {
       method: "oidc",
@@ -37,7 +37,7 @@ describe("insertSession と findSession", () => {
     expect(await findSession(env.DB, idHash, NOW + 10, IDLE)).toBeNull();
   });
 
-  it("最後の使用からアイドル期限ちょうどでは返さず、1 ミリ秒前なら返す", async () => {
+  it("returns the row 1 ms before the idle timeout and not at it", async () => {
     const idHash = randomIdHash();
     await insertSessionRow(idHash, {
       method: "passkey",
@@ -51,11 +51,11 @@ describe("insertSession と findSession", () => {
     expect(await findSession(env.DB, idHash, NOW + IDLE, IDLE)).toBeNull();
   });
 
-  it("存在しないハッシュでは null を返す", async () => {
+  it("returns null for an unknown hash", async () => {
     expect(await findSession(env.DB, randomIdHash(), NOW, IDLE)).toBeNull();
   });
 
-  it("全体の期限切れとアイドル期限切れの行を消し、期限内の行は残す", async () => {
+  it("deletes rows past either timeout and keeps valid rows", async () => {
     const overall = randomIdHash();
     const idle = randomIdHash();
     const valid = randomIdHash();
@@ -94,7 +94,7 @@ describe("insertSession と findSession", () => {
 });
 
 describe("touchSession", () => {
-  it("last_used_at を進める", async () => {
+  it("advances last_used_at", async () => {
     const idHash = randomIdHash();
     await insertSession(env.DB, idHash, "passkey", NOW, NOW + 24 * HOUR, IDLE);
     await touchSession(env.DB, idHash, NOW + 1000);
@@ -103,7 +103,7 @@ describe("touchSession", () => {
     });
   });
 
-  it("古い時刻を渡しても last_used_at を戻さない", async () => {
+  it("does not move last_used_at back for an earlier time", async () => {
     const idHash = randomIdHash();
     await insertSession(env.DB, idHash, "passkey", NOW, NOW + 24 * HOUR, IDLE);
     await touchSession(env.DB, idHash, NOW + 2000);
@@ -113,7 +113,7 @@ describe("touchSession", () => {
     });
   });
 
-  it("存在しないハッシュでは行を作らない", async () => {
+  it("creates no row for an unknown hash", async () => {
     const idHash = randomIdHash();
     await touchSession(env.DB, idHash, NOW);
     expect(await sessionRow(idHash)).toBeNull();
@@ -121,7 +121,7 @@ describe("touchSession", () => {
 });
 
 describe("deleteSession", () => {
-  it("指定した行だけを消す", async () => {
+  it("deletes only the given row", async () => {
     const a = randomIdHash();
     const b = randomIdHash();
     await insertSession(env.DB, a, "passkey", NOW, NOW + 24 * HOUR, IDLE);
@@ -131,7 +131,7 @@ describe("deleteSession", () => {
     expect(await sessionRow(b)).not.toBeNull();
   });
 
-  it("存在しないハッシュでも例外にならない", async () => {
+  it("does not throw for an unknown hash", async () => {
     await expect(
       deleteSession(env.DB, randomIdHash()),
     ).resolves.toBeUndefined();
@@ -139,7 +139,7 @@ describe("deleteSession", () => {
 });
 
 describe("deleteAllSessions", () => {
-  it("すべての行を消す", async () => {
+  it("deletes every row", async () => {
     await insertSession(
       env.DB,
       randomIdHash(),

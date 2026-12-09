@@ -56,18 +56,18 @@ async function read(headers: Record<string, string>): Promise<unknown> {
 }
 
 describe("generateSessionId", () => {
-  it("base64url の 43 文字を返す", () => {
+  it("returns 43 base64url characters", () => {
     expect(generateSessionId()).toMatch(/^[A-Za-z0-9_-]{43}$/);
   });
 
-  it("1,000 回呼んで重複しない", () => {
+  it("returns no duplicates in 1,000 calls", () => {
     const ids = new Set(Array.from({ length: 1000 }, generateSessionId));
     expect(ids.size).toBe(1000);
   });
 });
 
 describe("hashSessionId", () => {
-  it("SHA-256 を 16 進の小文字で返す", async () => {
+  it("returns SHA-256 in lowercase hexadecimal", async () => {
     expect(await hashSessionId("abc")).toBe(
       "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
     );
@@ -75,14 +75,14 @@ describe("hashSessionId", () => {
 });
 
 describe("startSession", () => {
-  it("__Host- の HttpOnly、Secure、SameSite=Strict のクッキーを付け、期限は付けない", async () => {
+  it("sets a __Host- cookie with HttpOnly, Secure and SameSite=Strict and no expiry", async () => {
     const response = await start("passkey");
     expect(response.headers.get("Set-Cookie")).toMatch(
       /^__Host-session=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; Secure; SameSite=Strict$/,
     );
   });
 
-  it("ID そのものではなくハッシュだけを保存する", async () => {
+  it("stores only the hash, never the ID itself", async () => {
     const id = sessionIdFrom(await start("passkey"));
     expect(await sessionRow(await hashSessionId(id))).not.toBeNull();
     const { results } = await env.DB.prepare("SELECT * FROM sessions").all();
@@ -90,7 +90,7 @@ describe("startSession", () => {
   });
 
   it.each(["oidc", "passkey"] as const)(
-    "method に %s を記録し、期限をサインインから 24 時間にする",
+    "records %s as the method and expires 24 hours after sign-in",
     async (method) => {
       const id = sessionIdFrom(await start(method));
       const row = await sessionRow(await hashSessionId(id));
@@ -100,7 +100,7 @@ describe("startSession", () => {
     },
   );
 
-  it("セッションのクッキーが付いていれば、その行を消して別の ID を発行する", async () => {
+  it("deletes the row of a session cookie sent with the request and issues a different ID", async () => {
     const oldId = sessionIdFrom(await start("passkey"));
     const newId = sessionIdFrom(await start("passkey", cookieHeader(oldId)));
     expect(newId).not.toBe(oldId);
@@ -108,7 +108,7 @@ describe("startSession", () => {
     expect(await sessionRow(await hashSessionId(newId))).not.toBeNull();
   });
 
-  it("クッキーが付いていなければ、既存の行を残して新しい行を足す", async () => {
+  it("keeps existing rows and adds a new one without a cookie", async () => {
     const oldId = sessionIdFrom(await start("passkey"));
     const newId = sessionIdFrom(await start("oidc"));
     expect(await sessionRow(await hashSessionId(oldId))).not.toBeNull();
@@ -119,7 +119,7 @@ describe("startSession", () => {
 });
 
 describe("readSession", () => {
-  it("有効なクッキーならセッションを返す", async () => {
+  it("returns the session for a valid cookie", async () => {
     const id = generateSessionId();
     const now = Date.now();
     await insertSessionRow(await hashSessionId(id), {
@@ -136,23 +136,23 @@ describe("readSession", () => {
     });
   });
 
-  it("クッキーがなければ null を返す", async () => {
+  it("returns null without a cookie", async () => {
     expect(await read({})).toBeNull();
   });
 
   it.each([
-    ["42 文字", "a".repeat(42)],
-    ["44 文字", "a".repeat(44)],
-    ["base64url 以外の文字を含む", `${"a".repeat(42)}+`],
-  ])("値が %s なら null を返す", async (_, id) => {
+    ["of 42 characters", "a".repeat(42)],
+    ["of 44 characters", "a".repeat(44)],
+    ["containing a character outside base64url", `${"a".repeat(42)}+`],
+  ])("returns null for a value %s", async (_, id) => {
     expect(await read(cookieHeader(id))).toBeNull();
   });
 
-  it("行がなければ null を返す", async () => {
+  it("returns null without a row", async () => {
     expect(await read(cookieHeader(generateSessionId()))).toBeNull();
   });
 
-  it("全体の期限を過ぎていれば null を返す", async () => {
+  it("returns null past the overall timeout", async () => {
     const id = generateSessionId();
     const now = Date.now();
     await insertSessionRow(await hashSessionId(id), {
@@ -164,7 +164,7 @@ describe("readSession", () => {
     expect(await read(cookieHeader(id))).toBeNull();
   });
 
-  it("アイドル期限を過ぎていれば null を返す", async () => {
+  it("returns null past the idle timeout", async () => {
     const id = generateSessionId();
     const now = Date.now();
     await insertSessionRow(await hashSessionId(id), {
@@ -176,7 +176,7 @@ describe("readSession", () => {
     expect(await read(cookieHeader(id))).toBeNull();
   });
 
-  it("最後の使用から 5 分未満なら last_used_at を更新しない", async () => {
+  it("does not update last_used_at less than five minutes after the last use", async () => {
     const id = generateSessionId();
     const idHash = await hashSessionId(id);
     const lastUsedAt = Date.now() - 5 * MINUTE + 10_000;
@@ -192,7 +192,7 @@ describe("readSession", () => {
     });
   });
 
-  it("最後の使用から 5 分以上なら last_used_at を更新する", async () => {
+  it("updates last_used_at five minutes or more after the last use", async () => {
     const id = generateSessionId();
     const idHash = await hashSessionId(id);
     const lastUsedAt = Date.now() - 5 * MINUTE;

@@ -52,7 +52,7 @@ async function errorCode(response: Response): Promise<string> {
 }
 
 describe("DELETE /api/v1/session", () => {
-  it("クッキーがなければ 401 unauthenticated を返し、クッキーを消さない", async () => {
+  it("returns 401 unauthenticated without a cookie and does not clear the cookie", async () => {
     const response = await signOut("/api/v1/session", {
       "Sec-Fetch-Site": "same-origin",
     });
@@ -62,7 +62,7 @@ describe("DELETE /api/v1/session", () => {
     expect(response.headers.get("Cache-Control")).toBe("no-store");
   });
 
-  it("全体の期限切れのクッキーなら 401 を返し、クッキーを消す", async () => {
+  it("returns 401 and clears the cookie when the session is past its overall timeout", async () => {
     const now = Date.now();
     const { id } = await createSession({
       createdAt: now - 24 * HOUR,
@@ -75,7 +75,7 @@ describe("DELETE /api/v1/session", () => {
     expect(response.headers.get("Set-Cookie")).toBe(CLEAR_COOKIE);
   });
 
-  it("アイドル期限切れのクッキーなら 401 を返し、クッキーを消す", async () => {
+  it("returns 401 and clears the cookie when the session is past its idle timeout", async () => {
     const now = Date.now();
     const { id } = await createSession({
       createdAt: now - 2 * HOUR,
@@ -86,7 +86,7 @@ describe("DELETE /api/v1/session", () => {
     expect(response.headers.get("Set-Cookie")).toBe(CLEAR_COOKIE);
   });
 
-  it("Authorization ヘッダーがあれば、有効なクッキーがあっても 401 を返し、行を残す", async () => {
+  it("returns 401 and keeps the row when an Authorization header is present, even with a valid cookie", async () => {
     const { id, idHash } = await createSession();
     const response = await signOut("/api/v1/session", {
       ...sameOrigin(id),
@@ -98,7 +98,7 @@ describe("DELETE /api/v1/session", () => {
     expect(await sessionRow(idHash)).not.toBeNull();
   });
 
-  it("Sec-Fetch-Site: cross-site なら 403 cross_origin_request を返し、行を残す", async () => {
+  it("returns 403 cross_origin_request and keeps the row for Sec-Fetch-Site: cross-site", async () => {
     const { id, idHash } = await createSession();
     const response = await signOut("/api/v1/session", {
       Cookie: `__Host-session=${id}`,
@@ -111,7 +111,7 @@ describe("DELETE /api/v1/session", () => {
     expect(await sessionRow(idHash)).not.toBeNull();
   });
 
-  it("Sec-Fetch-Site がなく Origin が別の Worker なら 403 を返し、行を残す", async () => {
+  it("returns 403 and keeps the row without Sec-Fetch-Site when Origin is another Worker", async () => {
     const { id, idHash } = await createSession();
     const response = await signOut("/api/v1/session", {
       Cookie: `__Host-session=${id}`,
@@ -122,7 +122,7 @@ describe("DELETE /api/v1/session", () => {
     expect(await sessionRow(idHash)).not.toBeNull();
   });
 
-  it("同一オリジンのリクエストなら 204 を返し、行とクッキーを消す", async () => {
+  it("returns 204 and deletes the row and the cookie for a same-origin request", async () => {
     const { id, idHash } = await createSession();
     const response = await signOut("/api/v1/session", sameOrigin(id));
     expect(response.status).toBe(204);
@@ -132,13 +132,13 @@ describe("DELETE /api/v1/session", () => {
     expect(await sessionRow(idHash)).toBeNull();
   });
 
-  it("サインアウトした後に同じクッキーで送ると 401 を返す", async () => {
+  it("returns 401 for the same cookie after signing out", async () => {
     const { id } = await createSession();
     expect((await signOut("/api/v1/session", sameOrigin(id))).status).toBe(204);
     expect((await signOut("/api/v1/session", sameOrigin(id))).status).toBe(401);
   });
 
-  it("他のセッションの行を消さない", async () => {
+  it("keeps the rows of other sessions", async () => {
     const current = await createSession();
     const other = await createSession();
     const response = await signOut("/api/v1/session", sameOrigin(current.id));
@@ -147,9 +147,9 @@ describe("DELETE /api/v1/session", () => {
   });
 
   it.each([
-    ["session", "接頭辞なし"],
-    ["__Secure-session", "__Secure- 接頭辞"],
-  ])("クッキー名が %s（%s）なら 401 を返す", async (name) => {
+    ["session", "without a prefix"],
+    ["__Secure-session", "with the __Secure- prefix"],
+  ])("returns 401 for the cookie name %s (%s)", async (name) => {
     const { id, idHash } = await createSession();
     const response = await signOut("/api/v1/session", {
       Cookie: `${name}=${id}`,
@@ -159,7 +159,7 @@ describe("DELETE /api/v1/session", () => {
     expect(await sessionRow(idHash)).not.toBeNull();
   });
 
-  it("D1 が例外を投げると 500 internal_error を返し、クッキーを付けず、例外をログに出す", async () => {
+  it("returns 500 internal_error without a cookie and logs the error when D1 throws", async () => {
     const { id } = await createSession();
     const error = new Error("D1 is unavailable.");
     const throwingDb = {
@@ -188,7 +188,7 @@ describe("DELETE /api/v1/session", () => {
 });
 
 describe("DELETE /api/v1/sessions", () => {
-  it("204 を返し、すべてのセッションの行とクッキーを消す", async () => {
+  it("returns 204 and deletes every session row and the cookie", async () => {
     const current = await createSession();
     const other = await createSession();
     const response = await signOut("/api/v1/sessions", sameOrigin(current.id));
@@ -199,7 +199,7 @@ describe("DELETE /api/v1/sessions", () => {
     expect(await sessionRow(other.idHash)).toBeNull();
   });
 
-  it("クッキーがなければ 401 を返し、行を残す", async () => {
+  it("returns 401 and keeps the rows without a cookie", async () => {
     const { idHash } = await createSession();
     const response = await signOut("/api/v1/sessions", {
       "Sec-Fetch-Site": "same-origin",
@@ -208,7 +208,7 @@ describe("DELETE /api/v1/sessions", () => {
     expect(await sessionRow(idHash)).not.toBeNull();
   });
 
-  it("Sec-Fetch-Site: cross-site なら 403 を返し、行を残す", async () => {
+  it("returns 403 and keeps the rows for Sec-Fetch-Site: cross-site", async () => {
     const { id, idHash } = await createSession();
     const response = await signOut("/api/v1/sessions", {
       Cookie: `__Host-session=${id}`,
@@ -219,9 +219,9 @@ describe("DELETE /api/v1/sessions", () => {
   });
 });
 
-describe("サインアウトのクラス", () => {
+describe("sign-out access class", () => {
   it.each(["/api/v1/session", "/api/v1/sessions"] as const)(
-    "OIDC で始めたセッションでも %s が 204 を返す",
+    "%s returns 204 for a session started with OIDC",
     async (path) => {
       const { id, idHash } = await createSession({ method: "oidc" });
       const response = await signOut(path, sameOrigin(id));
