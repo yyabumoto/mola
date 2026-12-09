@@ -122,6 +122,37 @@ describe("DELETE /api/v1/session", () => {
     expect(await sessionRow(idHash)).not.toBeNull();
   });
 
+  it("returns 403 and keeps the row for Sec-Fetch-Site: same-site", async () => {
+    const { id, idHash } = await createSession();
+    const response = await signOut("/api/v1/session", {
+      Cookie: `__Host-session=${id}`,
+      "Sec-Fetch-Site": "same-site",
+    });
+    expect(response.status).toBe(403);
+    expect(await errorCode(response)).toBe("cross_origin_request");
+    expect(await sessionRow(idHash)).not.toBeNull();
+  });
+
+  it("returns 403 and keeps the row with neither Sec-Fetch-Site nor Origin", async () => {
+    const { id, idHash } = await createSession();
+    const response = await signOut("/api/v1/session", {
+      Cookie: `__Host-session=${id}`,
+    });
+    expect(response.status).toBe(403);
+    expect(await errorCode(response)).toBe("cross_origin_request");
+    expect(await sessionRow(idHash)).not.toBeNull();
+  });
+
+  it("returns 204 without Sec-Fetch-Site when Origin is the registry's origin", async () => {
+    const { id, idHash } = await createSession();
+    const response = await signOut("/api/v1/session", {
+      Cookie: `__Host-session=${id}`,
+      Origin: ORIGIN,
+    });
+    expect(response.status).toBe(204);
+    expect(await sessionRow(idHash)).toBeNull();
+  });
+
   it("returns 204 and deletes the row and the cookie for a same-origin request", async () => {
     const { id, idHash } = await createSession();
     const response = await signOut("/api/v1/session", sameOrigin(id));
@@ -216,6 +247,35 @@ describe("DELETE /api/v1/sessions", () => {
     });
     expect(response.status).toBe(403);
     expect(await sessionRow(idHash)).not.toBeNull();
+  });
+});
+
+// The origin check leaves JSON requests to the CORS preflight, so the API
+// must never allow a cross-origin request.
+describe("CORS", () => {
+  it("answers a preflight without Access-Control-Allow-* headers", async () => {
+    const response = await exports.default.fetch(`${ORIGIN}/api/v1/session`, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "https://other.example.workers.dev",
+        "Access-Control-Request-Method": "DELETE",
+        "Access-Control-Request-Headers": "content-type",
+      },
+    });
+    const allowHeaders = [...response.headers.keys()].filter((name) =>
+      name.startsWith("access-control-allow-"),
+    );
+    expect(allowHeaders).toEqual([]);
+  });
+
+  it("answers a same-origin request without Access-Control-Allow-* headers", async () => {
+    const { id } = await createSession();
+    const response = await signOut("/api/v1/session", sameOrigin(id));
+    expect(response.status).toBe(204);
+    const allowHeaders = [...response.headers.keys()].filter((name) =>
+      name.startsWith("access-control-allow-"),
+    );
+    expect(allowHeaders).toEqual([]);
   });
 });
 

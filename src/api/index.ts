@@ -1,5 +1,6 @@
-import { Hono } from "hono";
-import { isSameOriginRequest } from "../auth/request-origin";
+import { type Context, Hono } from "hono";
+import { csrf } from "hono/csrf";
+import { HTTPException } from "hono/http-exception";
 import {
   clearSessionCookie,
   endAllSessions,
@@ -11,6 +12,24 @@ import type { AppEnv } from "../types";
 import { apiError } from "./errors";
 
 const api = new Hono<AppEnv>();
+
+// Defaults: Sec-Fetch-Site must be same-origin, or Origin must equal the
+// request's origin. JSON bodies are left to the CORS preflight, which the API
+// never answers with Access-Control-Allow-* headers.
+const checkOrigin = csrf();
+
+/** Whether Hono's csrf middleware lets the request through. */
+async function passesOriginCheck(c: Context<AppEnv>): Promise<boolean> {
+  try {
+    await checkOrigin(c, async () => {});
+    return true;
+  } catch (err) {
+    if (err instanceof HTTPException && err.status === 403) {
+      return false;
+    }
+    throw err;
+  }
+}
 
 api.use("*", async (c, next) => {
   c.header("Cache-Control", "no-store");
@@ -30,7 +49,7 @@ api.use("*", async (c, next) => {
 
   // The session is kept, so a page that makes the browser send a cross-origin
   // request cannot sign the administrator out.
-  if (!isSameOriginRequest(c.req.raw)) {
+  if (!(await passesOriginCheck(c))) {
     return apiError(
       c,
       403,

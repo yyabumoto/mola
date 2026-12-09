@@ -111,7 +111,7 @@ Keeping these requirements after a restore needs a record in R2 that is independ
 
 ### The workers.dev subdomain
 
-- `workers.dev` is on the [Public Suffix List](https://publicsuffix.org/list/public_suffix_list.dat), so the site is `<account-subdomain>.workers.dev`. Every other Worker in the same Cloudflare account is same-site with the registry, and requests from them carry even `SameSite=Strict` cookies. The `__Host-` prefix and the origin check in [Sessions](overview.md#sessions) keep other Workers in the same account from setting the session cookie or sending state-changing requests with it. Browsers set `Sec-Fetch-Site` and scripts cannot ([Sec-Fetch-Site](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Site)).
+- `workers.dev` is on the [Public Suffix List](https://publicsuffix.org/list/public_suffix_list.dat), so the site is `<account-subdomain>.workers.dev`. Every other Worker in the same Cloudflare account is same-site with the registry, and requests from them carry even `SameSite=Strict` cookies. The `__Host-` prefix, the origin check and the API's refusal of CORS in [Sessions](overview.md#sessions) keep other Workers in the same account from setting the session cookie or sending state-changing requests with it. Browsers set `Sec-Fetch-Site` and scripts cannot ([Sec-Fetch-Site](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Site)).
 - When `workers.dev` is enabled, version preview URLs (`<version-prefix>-<worker-name>.<account-subdomain>.workers.dev`) are enabled by default, are public, and run uploaded versions of the Worker against production resources ([preview URLs](https://developers.cloudflare.com/workers/configuration/previews/)).
 
 ## OIDC identity provider
