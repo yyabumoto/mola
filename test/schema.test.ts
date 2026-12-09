@@ -5,6 +5,7 @@ import {
   insertPendingRow,
   insertVersion,
   randomArtifactId,
+  randomIdHash,
 } from "./helpers";
 
 function insertArtifactWith(
@@ -20,6 +21,27 @@ function insertArtifactWith(
     .run();
 }
 
+function insertSessionWith(
+  idHash: string,
+  {
+    method = "passkey",
+    createdAt = 1_000,
+    lastUsedAt = 1_000,
+    expiresAt = 2_000,
+  }: {
+    method?: string;
+    createdAt?: number | string;
+    lastUsedAt?: number;
+    expiresAt?: number;
+  } = {},
+): Promise<D1Result> {
+  return env.DB.prepare(
+    "INSERT INTO sessions (id_hash, method, created_at, last_used_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+  )
+    .bind(idHash, method, createdAt, lastUsedAt, expiresAt)
+    .run();
+}
+
 describe("schema", () => {
   it("has the artifacts and versions tables", async () => {
     const { results } = await env.DB.prepare(
@@ -28,6 +50,13 @@ describe("schema", () => {
     expect(results.map((row) => row.name)).toEqual(
       expect.arrayContaining(["artifacts", "versions"]),
     );
+  });
+
+  it("has the sessions table", async () => {
+    const { results } = await env.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table'",
+    ).all<{ name: string }>();
+    expect(results.map((row) => row.name)).toContain("sessions");
   });
 
   describe("artifacts", () => {
@@ -139,6 +168,77 @@ describe("schema", () => {
         .bind(id)
         .first();
       expect(row).toEqual({ count: 0 });
+    });
+  });
+
+  describe("sessions", () => {
+    it("accepts a well-formed row", async () => {
+      const idHash = randomIdHash();
+      await insertSessionWith(idHash);
+      const row = await env.DB.prepare(
+        "SELECT method, created_at, last_used_at, expires_at FROM sessions WHERE id_hash = ?1",
+      )
+        .bind(idHash)
+        .first();
+      expect(row).toEqual({
+        method: "passkey",
+        created_at: 1_000,
+        last_used_at: 1_000,
+        expires_at: 2_000,
+      });
+    });
+
+    it.each([
+      ["of 63 characters", "a".repeat(63)],
+      ["of 65 characters", "a".repeat(65)],
+      ["containing uppercase", `A${"a".repeat(63)}`],
+      ["containing g", `g${"a".repeat(63)}`],
+    ])("rejects an id_hash %s", async (_, idHash) => {
+      await expect(insertSessionWith(idHash)).rejects.toThrow(
+        /constraint failed/,
+      );
+    });
+
+    it("rejects a method other than oidc and passkey", async () => {
+      await expect(
+        insertSessionWith(randomIdHash(), { method: "password" }),
+      ).rejects.toThrow(/constraint failed/);
+    });
+
+    it("accepts oidc as the method", async () => {
+      await insertSessionWith(randomIdHash(), { method: "oidc" });
+    });
+
+    it("rejects the same id_hash twice", async () => {
+      const idHash = randomIdHash();
+      await insertSessionWith(idHash);
+      await expect(insertSessionWith(idHash)).rejects.toThrow(
+        /constraint failed/,
+      );
+    });
+
+    it("rejects strings in timestamp columns", async () => {
+      await expect(
+        insertSessionWith(randomIdHash(), { createdAt: "yesterday" }),
+      ).rejects.toThrow(/cannot store TEXT value in INTEGER column/);
+    });
+
+    it("rejects last_used_at before created_at", async () => {
+      await expect(
+        insertSessionWith(randomIdHash(), {
+          createdAt: 1_000,
+          lastUsedAt: 999,
+        }),
+      ).rejects.toThrow(/constraint failed/);
+    });
+
+    it("rejects expires_at not greater than created_at", async () => {
+      await expect(
+        insertSessionWith(randomIdHash(), {
+          createdAt: 1_000,
+          expiresAt: 1_000,
+        }),
+      ).rejects.toThrow(/constraint failed/);
     });
   });
 

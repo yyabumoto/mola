@@ -16,25 +16,32 @@ There are two kinds of caller:
 
 | Caller | Authenticated by | Status |
 |---|---|---|
-| Admin UI session | The session cookie set when the administrator signs in ([Authentication](overview.md#authentication)) | Accepted |
+| Admin UI session | The session cookie set when the administrator signs in ([Sessions](overview.md#sessions)) | Accepted |
 | API token | `Authorization: Bearer <token>` | Not accepted yet. Tokens will carry scoped permissions, a mandatory expiry and can be revoked ([Publishing paths](overview.md#publishing-paths)). |
 
 A request that has an `Authorization` header is treated as a token request, and its cookies are ignored. Until API tokens are accepted, every token request is answered with `401 unauthenticated`.
 
-Each endpoint belongs to one of three access classes. The class says which callers can ever be allowed to use the endpoint; it does not change when API tokens are added.
+Each endpoint belongs to one of four access classes. The class says which callers can ever be allowed to use the endpoint; it does not change when API tokens are added.
 
 | Class | Admin UI session | API token |
 |---|---|---|
 | Read | Allowed | Allowed when the token has a permission that covers reading |
 | Write | Allowed | Allowed when the token has a permission that covers creating and updating |
 | Session only | Allowed | Never allowed, whatever the token's permissions. Answered with `403 session_required`. |
+| Passkey only | Allowed only when the session was started by signing in with a passkey. A session started with OIDC is answered with `403 passkey_required`. | Never allowed, whatever the token's permissions. Answered with `403 session_required`. |
+
+In the Read, Write and Session only classes, "Allowed" covers sessions started with OIDC as well as with a passkey. After an OIDC sign-in (the first one, and recovery after losing a device) the administrator must be able to register a passkey and to sign out, so only the operations below need a passkey session.
+
+Passkey only covers these operations:
+
+- Changing visibility, in either direction. Making an artifact public is allowed only from the admin UI signed in with a passkey ([Publishing paths](overview.md#publishing-paths)), and switching visibility is one operation of the admin UI. The class is decided by the method and path alone, so making an artifact private needs a passkey session as well.
+- Moving an artifact to the trash and deleting a version, which [Publishing paths](overview.md#publishing-paths) allows only from the admin UI signed in with a passkey.
+- Restoring an artifact from the trash, which makes a public artifact viewable again, as making it public does.
 
 Session only covers these operations:
 
-- Changing visibility, in either direction. Making an artifact public is allowed only from the admin UI ([Publishing paths](overview.md#publishing-paths)), and switching visibility is one operation of the admin UI.
-- Moving an artifact to the trash and deleting a version, which [Publishing paths](overview.md#publishing-paths) allows only from the admin UI.
-- Restoring an artifact from the trash, which makes a public artifact viewable again, as making it public does.
 - Issuing preview URLs, because the preview is shown only in the admin UI.
+- Signing out, and signing out of every session.
 
 Whether an API token may add a version to a public artifact is listed in [Deferred decisions](overview.md#deferred-decisions). Adding a version is in the Write class; when tokens are accepted, the rule for public artifacts is applied on top of it.
 
@@ -42,9 +49,9 @@ Whether an API token may add a version to a public artifact is listed in [Deferr
 
 The checks are made in this order, and the first that fails decides the response:
 
-1. **Authentication**: a request without a valid session (no cookie, an expired or signed-out session) or with an `Authorization` header is answered with `401 unauthenticated`.
-2. **Origin of session requests**: a session request with a method other than GET and HEAD must have `Sec-Fetch-Site: same-origin`. When the request has no `Sec-Fetch-Site` header, its `Origin` header must equal the registry's origin. Otherwise it is answered with `403 cross_origin_request`. Token requests carry no cookies and are not checked.
-3. **Access class**: a token request to a Session only endpoint is answered with `403 session_required`.
+1. **Authentication**: a request without a valid session (no cookie, an expired or signed-out session) or with an `Authorization` header is answered with `401 unauthenticated`. A request that carries a session cookie that is not valid is also answered with a `Set-Cookie` that deletes the cookie.
+2. **Origin of session requests**: a session request with a method other than GET and HEAD goes through Hono's `csrf` middleware with its default options ([CSRF Protection](https://hono.dev/docs/middleware/builtin/csrf)). When its `Content-Type` is `application/x-www-form-urlencoded`, `multipart/form-data` or `text/plain`, or is absent, it must have `Sec-Fetch-Site: same-origin` or an `Origin` equal to the registry's origin; otherwise it is answered with `403 cross_origin_request`. Other content types, such as `application/json`, are not checked here: a page on another origin can send them only after a CORS preflight, and the API answers no request with `Access-Control-Allow-*` headers ([Origin of state-changing requests](overview.md#sessions)). Token requests carry no cookies and are not checked.
+3. **Access class**: a token request to a Session only or Passkey only endpoint is answered with `403 session_required`. A session request to a Passkey only endpoint whose session was started with OIDC is answered with `403 passkey_required`.
 4. **The request itself**: path parameters, headers and body, then the state of the artifact and version.
 
 Authentication comes before any artifact ID or version number is looked up, so the response to a caller that is not signed in does not depend on whether an ID exists.
@@ -108,7 +115,8 @@ Every error response from the registry has this body:
 | 400 | `invalid_request` | The body is not a JSON object, a member is missing, has the wrong type or is not defined, or a query parameter is invalid. |
 | 401 | `unauthenticated` | No valid session, or an API token (not accepted yet). |
 | 403 | `cross_origin_request` | A state-changing session request that does not come from the registry's own origin. |
-| 403 | `session_required` | The endpoint is Session only and the request uses an API token. |
+| 403 | `session_required` | The endpoint is Session only or Passkey only and the request uses an API token. |
+| 403 | `passkey_required` | The endpoint is Passkey only and the session was started with OIDC. |
 | 404 | `not_found` | The artifact, version, pending version or file does not exist, or the path matches no endpoint. |
 | 405 | `method_not_allowed` | The path exists but not with this method. |
 | 409 | `artifact_trashed` | The operation needs an artifact that is not in the trash. |
@@ -198,19 +206,21 @@ List endpoints return at most `limit` items (default 50, at most 100) and a `nex
 | `GET /artifacts` | [List artifacts](#list-artifacts) | Read |
 | `GET /artifacts/<id>` | [Get an artifact](#get-an-artifact) | Read |
 | `PATCH /artifacts/<id>` | [Update an artifact's metadata](#update-an-artifacts-metadata) | Write |
-| `PUT /artifacts/<id>/visibility` | [Change visibility](#change-visibility) | Session only |
-| `DELETE /artifacts/<id>` | [Move an artifact to the trash](#move-an-artifact-to-the-trash) | Session only |
-| `POST /artifacts/<id>/restore` | [Restore an artifact from the trash](#restore-an-artifact-from-the-trash) | Session only |
+| `PUT /artifacts/<id>/visibility` | [Change visibility](#change-visibility) | Passkey only |
+| `DELETE /artifacts/<id>` | [Move an artifact to the trash](#move-an-artifact-to-the-trash) | Passkey only |
+| `POST /artifacts/<id>/restore` | [Restore an artifact from the trash](#restore-an-artifact-from-the-trash) | Passkey only |
 | `POST /artifacts/<id>/pending-versions` | [Start a version](#start-a-version) | Write |
 | `PUT /artifacts/<id>/pending-versions/<n>/file?path=<path>` | [Upload a file](#upload-a-file) | Write |
 | `GET /artifacts/<id>/pending-versions/<n>/files` | [List uploaded files](#list-uploaded-files) | Write |
 | `POST /artifacts/<id>/pending-versions/<n>/preview` | [Issue a preview URL](#issue-a-preview-url) | Session only |
 | `POST /artifacts/<id>/versions` | [Register a version](#register-a-version) | Write |
 | `PATCH /artifacts/<id>/versions/<n>` | [Update a version note](#update-a-version-note) | Write |
-| `DELETE /artifacts/<id>/versions/<n>` | [Delete a version](#delete-a-version) | Session only |
+| `DELETE /artifacts/<id>/versions/<n>` | [Delete a version](#delete-a-version) | Passkey only |
 | `GET /artifacts/<id>/versions/<n>/files` | [List a version's files](#list-a-versions-files) | Read |
 | `GET /artifacts/<id>/versions/<n>/file?path=<path>` | [Download a file](#download-a-file) | Read |
 | `GET /artifacts/<id>/export` | [Export an artifact](#export-an-artifact) | Read |
+| `DELETE /session` | [Sign out](#sign-out) | Session only |
+| `DELETE /sessions` | [Sign out of every session](#sign-out-of-every-session) | Session only |
 
 An artifact in the trash can be read and exported. Of the endpoints that change it, only these accept it: [Restore an artifact from the trash](#restore-an-artifact-from-the-trash), [Change visibility](#change-visibility) to `"private"`, and [Delete a version](#delete-a-version). Every other endpoint that changes an artifact in the trash or its versions is answered with `409 artifact_trashed`.
 
@@ -296,7 +306,7 @@ Setting the visibility the artifact already has succeeds and changes nothing.
 
 Response: `200 OK` with the [Artifact](#artifact).
 
-Errors: `400 invalid_request`, `403 session_required`, `404 not_found`, `409 artifact_trashed`, `409 no_versions`.
+Errors: `400 invalid_request`, `403 session_required`, `403 passkey_required`, `404 not_found`, `409 artifact_trashed`, `409 no_versions`.
 
 #### Move an artifact to the trash
 
@@ -306,7 +316,7 @@ Moves the artifact to the trash ([Deletion](overview.md#deletion)). It becomes u
 
 Response: `200 OK` with the [Artifact](#artifact), with `trashedAt` set.
 
-Errors: `404 not_found`, `409 artifact_trashed` (already in the trash).
+Errors: `403 session_required`, `403 passkey_required`, `404 not_found`, `409 artifact_trashed` (already in the trash).
 
 #### Restore an artifact from the trash
 
@@ -316,7 +326,7 @@ No body. Takes the artifact out of the trash with the visibility it had, so a pu
 
 Response: `200 OK` with the [Artifact](#artifact), with `trashedAt: null`.
 
-Errors: `404 not_found`, `409 artifact_not_trashed`.
+Errors: `403 session_required`, `403 passkey_required`, `404 not_found`, `409 artifact_not_trashed`.
 
 ### Adding a version
 
@@ -482,7 +492,7 @@ Deletion starts when the request passes the `last_version` check. From then on, 
 
 Response: `204 No Content`.
 
-Errors: `404 not_found`, `409 last_version`.
+Errors: `403 session_required`, `403 passkey_required`, `404 not_found`, `409 last_version`.
 
 #### List a version's files
 
@@ -569,14 +579,38 @@ The zip built from the export has this layout, which matches the [storage layout
 - Each file of each version is at `<id>/<version>/<path>`, with the bytes returned by [Download a file](#download-a-file). Version directories are numbers, so they never collide with `artifact.json`.
 - File paths in the zip are encoded in UTF-8.
 
+### Sessions
+
+#### Sign out
+
+`DELETE /session`
+
+No body. Ends the session of the request ([Sessions](overview.md#sessions)) and deletes its cookie with a `Set-Cookie` header. Other sessions are not changed.
+
+Response: `204 No Content`.
+
+Errors: `401 unauthenticated`, `403 cross_origin_request`. A request whose session has already expired is answered with `401 unauthenticated` and also deletes the cookie, so the browser ends in the same state as after signing out.
+
+#### Sign out of every session
+
+`DELETE /sessions`
+
+No body. Ends every session, including the one of the request, and deletes the request's cookie with a `Set-Cookie` header. Used after losing a device, once signed in again with OIDC.
+
+Response: `204 No Content`.
+
+Errors: `401 unauthenticated`, `403 cross_origin_request`.
+
 ## Decisions
 
 | Decision | Reason |
 |---|---|
-| Each endpoint has one access class, and Session only endpoints refuse tokens whatever their permissions. | API tokens can be added without changing paths or methods: only the check of the class is added. Operations that only the admin UI may perform stay unavailable to tokens even if a token is given broad permissions by mistake. |
-| Visibility has its own endpoint, not a member of `PATCH /artifacts/<id>`. | Changing visibility is Session only while metadata edits are Write. A separate endpoint keeps the class of a request decided by its method and path alone, not by which members its body contains. |
-| Changing visibility is Session only in both directions. | Switching visibility is an operation of the admin UI, together with deleting and restoring. One class for the endpoint keeps the order of the checks in [Authentication and request checks](#authentication-and-request-checks) valid: the class is decided before the body is read. |
-| Restoring from the trash is Session only. | Restoring a public artifact makes it viewable again, which has the effect of making it public. |
+| Each endpoint has one access class, and Session only and Passkey only endpoints refuse tokens whatever their permissions. | API tokens can be added without changing paths or methods: only the check of the class is added. Operations that only the admin UI may perform stay unavailable to tokens even if a token is given broad permissions by mistake. |
+| Visibility has its own endpoint, not a member of `PATCH /artifacts/<id>`. | Changing visibility is Passkey only while metadata edits are Write. A separate endpoint keeps the class of a request decided by its method and path alone, not by which members its body contains. |
+| Changing visibility is Passkey only in both directions. | Switching visibility is an operation of the admin UI, together with deleting and restoring. One class for the endpoint keeps the order of the checks in [Authentication and request checks](#authentication-and-request-checks) valid: the class is decided before the body is read. |
+| Restoring from the trash is Passkey only. | Restoring a public artifact makes it viewable again, which has the effect of making it public. |
+| Making public and deleting need a session started with a passkey; other admin UI operations accept a session started with OIDC. | [Publishing paths](overview.md#publishing-paths) allows making an artifact public and deleting only from the admin UI signed in with a passkey. A session started with OIDC is needed to register a passkey and to sign out after the first sign-in and after recovery, so limiting every Session only operation to passkey sessions would make those steps impossible. |
+| Signing out is `DELETE /session` and `DELETE /sessions`. | The API names resources and uses HTTP methods on them, as in `DELETE /artifacts/<id>`. Sending one instead of the other by mistake costs at most a new sign-in, because signing out of every session also ends the current one. |
 | Making private and deleting versions are allowed for an artifact in the trash. | Deleting a version is meant for removing leaked secrets ([Deletion](overview.md#deletion)), which must not wait for the artifact to be restored. Making it private first lets a public artifact be restored without becoming viewable. Everything that adds to or changes the content of an artifact in the trash is refused, so storing never overlaps its permanent deletion ([Deleting](storage.md#deleting)). |
 | Making an artifact public needs a registered version. | A public artifact without any version would have nothing to show. |
 | A version is added as a pending version, one request per file, then registered. | The preview shows the pending version from the registry ([Guarantees the implementation must keep](platform.md#guarantees-the-implementation-must-keep)), so the files must be stored before registration. One file per request keeps every request at most 10 MB, lets the registry pass the body to storage without parsing a multipart body, and keeps the work of each request small and independent of the number of files ([Workers Free limits](platform.md#workers-free-limits)). The same three steps serve single HTML files and bundles. |
@@ -593,6 +627,7 @@ The zip built from the export has this layout, which matches the [storage layout
 | Limits on title, description and version note lengths. | They keep the shell, link previews and lists bounded. Overly long text is rejected rather than cut, except a title taken from `<title>`, which the administrator did not type. |
 | Export returns metadata and file lists; the zip is built by the client. | An artifact can have many versions of up to 25 MB each. Building the zip in the registry would not fit in the CPU time of one request on the current plan ([Workers Free limits](platform.md#workers-free-limits)); in the browser it costs the registry nothing but the downloads. |
 | File downloads are served as `application/octet-stream` attachments with a sandbox CSP. | The API is on the same origin as the admin UI and its session. Artifact HTML opened from the API must never run there; viewers use `/raw/`, which is isolated ([Isolation](overview.md#isolation)). |
+| The origin of session requests is checked by Hono's `csrf` middleware, not by code written for the registry. | Security checks are left to a maintained library. The middleware does not check JSON requests and accepts a request when either `Sec-Fetch-Site` or `Origin` passes. Neither lets a browser send a cross-origin request with the session: a JSON request from another origin needs a CORS preflight that the API never allows, and browsers set both headers, so a cross-site request cannot carry the registry's `Origin`. The protection of JSON requests therefore depends on the API never sending `Access-Control-Allow-*` headers, which the tests check. |
 | Errors have one shape with a stable `code`. | The admin UI and token clients act on `code` without parsing messages, and one shape lets each client handle every error in one place. |
 | Unknown request members are rejected. | A misspelled member such as `descripton` would otherwise succeed without changing anything. |
 | The base path has a version (`/api/v1/`). | CLI, CI and MCP clients are released separately from the registry, so a breaking change can be made under a new prefix while old clients keep working. |
