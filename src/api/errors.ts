@@ -1,19 +1,57 @@
 import type { Context } from "hono";
 
+export type ApiErrorStatus =
+  | 400
+  | 401
+  | 403
+  | 404
+  | 405
+  | 409
+  | 415
+  | 422
+  | 500;
+
+export type ApiErrorCode =
+  | "invalid_request"
+  | "unauthenticated"
+  | "cross_origin_request"
+  | "session_required"
+  | "not_found"
+  | "method_not_allowed"
+  | "artifact_trashed"
+  | "unsupported_media_type"
+  | "invalid_field"
+  | "internal_error";
+
 /**
  * Returns an error response in the API's error format. Sets
  * Cache-Control: no-store itself, so responses from onError have it too.
  */
 export function apiError(
   c: Context,
-  status: 401 | 403 | 500,
-  code:
-    | "unauthenticated"
-    | "cross_origin_request"
-    | "session_required"
-    | "internal_error",
+  status: ApiErrorStatus,
+  code: ApiErrorCode,
   message: string,
+  field?: string,
 ): Response {
   c.header("Cache-Control", "no-store");
-  return c.json({ error: { code, message } }, status);
+  const error =
+    field === undefined ? { code, message } : { code, message, field };
+  return c.json({ error }, status);
+}
+
+/**
+ * An error to answer the request with. Thrown by handlers and request checks,
+ * and turned into a response by the API's onError without being logged.
+ */
+export class ApiError extends Error {
+  constructor(
+    readonly status: ApiErrorStatus,
+    readonly code: ApiErrorCode,
+    message: string,
+    readonly field?: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
 }

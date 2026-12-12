@@ -8,7 +8,7 @@ This document specifies the registry's HTTP API: the endpoints, their requests a
 
 Every endpoint is under `/api/v1/` on the registry's host. Paths in this document are relative to it: `/artifacts` means `/api/v1/artifacts`.
 
-A path that matches no endpoint is answered with `404 not_found`. A path that matches an endpoint with another method is answered with `405 method_not_allowed` and an `Allow` header.
+A path that matches no endpoint is answered with `404 not_found`. A path that matches an endpoint with another method is answered with `405 method_not_allowed` and an `Allow` header that lists the methods implemented for the path; `HEAD` is listed with `GET`. Whether a method is allowed is decided by the path's form alone, before the artifact ID or version number is checked. A path with a trailing `/` matches no endpoint.
 
 ### Callers
 
@@ -118,7 +118,7 @@ Every error response from the registry has this body:
 | 403 | `session_required` | The endpoint is Session only or Passkey only and the request uses an API token. |
 | 403 | `passkey_required` | The endpoint is Passkey only and the session was started with OIDC. |
 | 404 | `not_found` | The artifact, version, pending version or file does not exist, or the path matches no endpoint. |
-| 405 | `method_not_allowed` | The path exists but not with this method. |
+| 405 | `method_not_allowed` | The path exists but not with this method. The `Allow` header lists the methods it accepts. |
 | 409 | `artifact_trashed` | The operation needs an artifact that is not in the trash. |
 | 409 | `artifact_not_trashed` | Restore was requested for an artifact that is not in the trash. |
 | 409 | `no_versions` | The artifact has no registered version, and the operation needs one. |
@@ -635,6 +635,7 @@ Errors: `401 unauthenticated`, `403 cross_origin_request`.
 | Export returns metadata and file lists; the zip is built by the client. | An artifact can have many versions of up to 25 MB each. Building the zip in the registry would not fit in the CPU time of one request on the current plan ([Workers Free limits](platform.md#workers-free-limits)); in the browser it costs the registry nothing but the downloads. |
 | File downloads are served as `application/octet-stream` attachments with a sandbox CSP. | The API is on the same origin as the admin UI and its session. Artifact HTML opened from the API must never run there; viewers use `/raw/`, which is isolated ([Isolation](overview.md#isolation)). |
 | The origin of session requests is checked by Hono's `csrf` middleware, not by code written for the registry. | Security checks are left to a maintained library. The middleware does not check JSON requests and accepts a request when either `Sec-Fetch-Site` or `Origin` passes. Neither lets a browser send a cross-origin request with the session: a JSON request from another origin needs a CORS preflight that the API never allows, and browsers set both headers, so a cross-site request cannot carry the registry's `Origin`. The protection of JSON requests therefore depends on the API never sending `Access-Control-Allow-*` headers, which the tests check. |
+| Whether a method is allowed for a path is decided by the path's form, before the artifact ID or version number is checked. | Like the access class, the answer depends only on the method and the path's form, so a malformed ID and an ID that does not exist get the same `405`. |
 | Errors have one shape with a stable `code`. | The admin UI and token clients act on `code` without parsing messages, and one shape lets each client handle every error in one place. |
 | Unknown request members are rejected. | A misspelled member such as `descripton` would otherwise succeed without changing anything. |
 | The base path has a version (`/api/v1/`). | CLI, CI and MCP clients are released separately from the registry, so a breaking change can be made under a new prefix while old clients keep working. |
