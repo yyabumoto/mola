@@ -61,8 +61,10 @@ The API sends no CORS headers, so pages on other origins cannot read its respons
 ### Formats
 
 - Request and response bodies are JSON (`application/json`, UTF-8), except for file uploads and file downloads, which are the file's bytes.
-- A request with a JSON body must have `Content-Type: application/json`; otherwise it is answered with `415 unsupported_media_type`. A body that is not valid JSON, or that is not a JSON object, is answered with `400 invalid_request`.
-- Members not defined for a request are rejected with `400 invalid_request`, so a misspelled member is not ignored.
+- A request with a JSON body must have `Content-Type: application/json`, with or without parameters such as `charset=utf-8`; otherwise it is answered with `415 unsupported_media_type`. A body that is not valid JSON, or that is not a JSON object, is answered with `400 invalid_request`. When a member appears more than once in a body, its last value is used.
+- Members not defined for a request are rejected with `400 invalid_request`, so a misspelled member is not ignored. A member with the wrong type, or a required member that is missing, is answered with `400 invalid_request` as well.
+- Query parameters not defined for an endpoint, or given more than once, are answered with `400 invalid_request`. Query parameters are percent-decoded as UTF-8, with `+` read as a space; a value that is not valid UTF-8 after decoding is answered with `400 invalid_request`.
+- An endpoint documented with "No body" does not read the body or its `Content-Type`.
 - Member names are in camelCase.
 - Every response has `Cache-Control: no-store`.
 
@@ -93,6 +95,11 @@ Endpoints that address one file take its path in the query parameter `path`: `..
 | Version note | 1 character to the limit | Same as the description. |
 
 The limit for each field is in [Limits](overview.md#limits). A character is a Unicode code point. Control characters are U+0000 to U+001F and U+007F to U+009F. A field that breaks these rules is answered with `422 invalid_field`.
+
+- The value stored for each of the three fields is the value with leading and trailing whitespace removed.
+- The whitespace removed is what ECMAScript's `String.prototype.trim()` removes: WhiteSpace (tab, U+000B, U+000C, U+0020, U+00A0, U+FEFF and the characters of general category Zs) and LineTerminator (line feed, carriage return, U+2028, U+2029). U+0085 is not among them; it is a control character and is answered with `422 invalid_field`.
+- A field that is not valid Unicode (an unpaired surrogate) is answered with `422 invalid_field`.
+- A value of the wrong type, such as a number, or `null` for the title, is answered with `400 invalid_request`.
 
 ### Errors
 
@@ -143,7 +150,9 @@ A request can also fail before the registry answers, for example when the runtim
 
 ### Pagination
 
-List endpoints return at most `limit` items (default 50, at most 100) and a `nextCursor`. When `nextCursor` is not `null`, passing it as `cursor` returns the next page. A cursor is an opaque string; one that the registry did not issue is answered with `400 invalid_request`. An item that changes while the pages are being read can appear on two pages or on none.
+List endpoints return at most `limit` items (default 50, at most 100) and a `nextCursor`. `limit` is a decimal integer without leading zeros; any other value is answered with `400 invalid_request`. When `nextCursor` is not `null`, passing it as `cursor` returns the next page. A cursor is an opaque string, valid only with the `trashed` value of the request that returned it. A cursor that is not in the form the registry issues, or that was returned for the other `trashed` value, is answered with `400 invalid_request`.
+
+Items with the same time in the sort order are ordered by ID, highest first, so the order has no ties. An item that does not change while the pages are being read appears on exactly one page. An item that changes while the pages are being read can appear on two pages or on none.
 
 ## Resources
 
@@ -637,5 +646,6 @@ Errors: `401 unauthenticated`, `403 cross_origin_request`.
 | The origin of session requests is checked by Hono's `csrf` middleware, not by code written for the registry. | Security checks are left to a maintained library. The middleware does not check JSON requests and accepts a request when either `Sec-Fetch-Site` or `Origin` passes. Neither lets a browser send a cross-origin request with the session: a JSON request from another origin needs a CORS preflight that the API never allows, and browsers set both headers, so a cross-site request cannot carry the registry's `Origin`. The protection of JSON requests therefore depends on the API never sending `Access-Control-Allow-*` headers, which the tests check. |
 | Whether a method is allowed for a path is decided by the path's form, before the artifact ID or version number is checked. | Like the access class, the answer depends only on the method and the path's form, so a malformed ID and an ID that does not exist get the same `405`. |
 | Errors have one shape with a stable `code`. | The admin UI and token clients act on `code` without parsing messages, and one shape lets each client handle every error in one place. |
-| Unknown request members are rejected. | A misspelled member such as `descripton` would otherwise succeed without changing anything. |
+| Unknown request members and query parameters are rejected. | A misspelled member such as `descripton`, or a misspelled query parameter, would otherwise succeed without the effect the client meant. |
+| Cursors are not signed. | Only the administrator can call the list endpoints, and a cursor made up by hand can only start a page at another position of the same list, so it reads nothing the caller could not read anyway. Signing would add a secret key to manage. |
 | The base path has a version (`/api/v1/`). | CLI, CI and MCP clients are released separately from the registry, so a breaking change can be made under a new prefix while old clients keep working. |
