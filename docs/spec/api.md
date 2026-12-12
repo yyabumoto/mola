@@ -135,7 +135,6 @@ Every error response from the registry has this body:
 | 422 | `unsupported_file_type` | A file's extension is not in [File types](overview.md#file-types). |
 | 422 | `too_many_files` | The file would give the version more files than the limit. |
 | 422 | `missing_index_html` | A version has no `index.html` at the top of the bundle. |
-| 422 | `title_required` | The artifact has no title and the version's `index.html` has no usable `<title>`. |
 | 500 | `internal_error` | The registry failed. The request can be sent again. |
 
 The limits are in [Limits](overview.md#limits).
@@ -166,7 +165,7 @@ List endpoints return at most `limit` items (default 50, at most 100) and a `nex
 | Member | Type | Meaning |
 |---|---|---|
 | `id` | string | The artifact ID. |
-| `title` | string or null | The title. `null` only for an artifact created without a title whose first version has not been registered yet. |
+| `title` | string | The title. Never empty. `Untitled` for an artifact created without a title, until its first version is registered or a title is set. |
 | `description` | string or null | The description. |
 | `visibility` | `"private"` or `"public"` | [Visibility](overview.md#visibility). |
 | `latestVersion` | number or null | The highest registered version number. `null` when no version has been registered. |
@@ -234,7 +233,7 @@ An artifact in the trash can be read and exported. Of the endpoints that change 
 { "title": "Quarterly report", "description": "Figures for Q3" }
 ```
 
-- `title` (optional): see [Text fields](#text-fields). When it is omitted, the title is taken from the first registered version ([Register a version](#register-a-version)).
+- `title` (optional): see [Text fields](#text-fields). When it is omitted, the title is `Untitled`, and registering the first version replaces it with the `<title>` of its `index.html` when there is one ([Register a version](#register-a-version)).
 - `description` (optional): string or `null`.
 
 Creates a private artifact with a new ID and no versions. Versions are added with [Start a version](#start-a-version) and [Register a version](#register-a-version).
@@ -444,15 +443,22 @@ The files of the version are the stored files of the pending version ([Upload a 
 | Every reserved path has been stored | `409 upload_in_progress` |
 | There is an `index.html` | `422 missing_index_html` |
 | No registered version has a higher number | `409 newer_version_exists` |
-| The artifact has a title, or one can be taken from `index.html` | `422 title_required` |
 
 From the moment registration passes the first check, no new path can be reserved in the pending version; if a later check fails, paths can be reserved again.
 
 When every check passes, the version is registered and becomes the artifact's latest version immediately ([Versioning](overview.md#versioning)). If the artifact is public, viewers see it from then on. Because of the `newer_version_exists` check, the latest version is always the one registered last.
 
-If the artifact has no title, it gets the text of the first `<title>` element of `index.html`, as an HTML parser reads it, with leading and trailing whitespace removed, runs of whitespace replaced by one space, and cut to the title's length limit. If that text is empty or there is no `<title>`, registration is refused with `422 title_required`; the client sets a title with [Update an artifact's metadata](#update-an-artifacts-metadata) and registers again. An artifact that has a title keeps it.
+When the first version of an artifact is registered and the artifact's title is `Untitled`, the title is replaced with the text of the first `<title>` element of `index.html`: the first HTML `<title>` of the document, not one inside an SVG image or a `<template>`. In that text:
 
-When a check fails, the pending version stays as it is. After `upload_in_progress`, the client finishes its uploads, sending again those that failed, and registers again. After `missing_index_html` or `title_required`, it uploads `index.html` or sets a title and registers again.
+- numeric character references (`&#66;`, `&#x42;`) and the named references `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;` and `&nbsp;`, each with its semicolon, are replaced by the characters they stand for; a numeric reference to 0, to a surrogate or to a value above U+10FFFF becomes U+FFFD. Other named references are kept as written;
+- control characters are replaced by spaces, runs of whitespace are replaced by one space, and leading and trailing whitespace is removed;
+- the text is cut to the title's length limit.
+
+If that text is empty or there is no `<title>`, the title stays `Untitled` and the version is registered; the title can be set with [Update an artifact's metadata](#update-an-artifacts-metadata). An artifact whose title is not `Untitled`, or that already has a registered version, keeps its title.
+
+Only the first 1 MiB (1,048,576 bytes) of `index.html` is read for the title. A `<title>` that starts after it is not used, and one that is not closed within it ends there.
+
+When a check fails, the pending version stays as it is. After `upload_in_progress`, the client finishes its uploads, sending again those that failed, and registers again. After `missing_index_html`, it uploads `index.html` and registers again.
 
 Registration is idempotent. If `number` is already a registered version of the artifact (an earlier request registered it and its response was lost), nothing changes and the request is answered with `200` and that [Version](#version), before any other check. The body is not compared: the response shows the version as it was registered, and a different note is set with [Update a version note](#update-a-version-note). If the version has been deleted since, or its deletion has started, the number is answered with `404 not_found`, like any number that is neither pending nor registered.
 
@@ -623,7 +629,8 @@ Errors: `401 unauthenticated`, `403 cross_origin_request`.
 | Uploaded files cannot be replaced or removed from a pending version. | Files are never overwritten ([Storage layout](overview.md#storage-layout)). Starting a new version costs only a gap in the numbers. |
 | A pending version can be registered for 24 hours. | Storing a version must finish long before an artifact in the trash is permanently deleted ([Deleting](storage.md#deleting)). 24 hours is enough for an upload and a review in the preview. |
 | Registering an older pending version after a newer one has been registered is refused. | "A new version becomes the latest version immediately" ([Versioning](overview.md#versioning)) holds only if the version registered last has the highest number. |
-| The title is taken from `index.html` when the first version is registered, not when the artifact is created. | The artifact is created before any file is uploaded, so the HTML is not available when it is created. Taking it on the registry keeps the default the same for the admin UI, API tokens and the MCP server. |
+| The title is taken from `index.html` when the first version is registered, not when the artifact is created. | The artifact is created before any file is uploaded, so the HTML is not available when it is created. Taking it on the registry keeps the default the same for the admin UI, API tokens and the MCP server. Until then the title is `Untitled` rather than missing, so the API's `title` is always a string and the database column stays `NOT NULL`. |
+| The title is looked for only in the first 1 MiB of `index.html`. | Reading a 10 MB file to its end can take more than the CPU time of one request on Workers Free ([Workers Free limits](platform.md#workers-free-limits)); a request stopped for that would make every registration of the artifact's first version fail until a title is set. The `<title>` of a page is normally near its start, so the limit rarely changes the result, and when it does the title stays `Untitled` and can be set. |
 | Limits on title, description and version note lengths. | They keep the shell, link previews and lists bounded. Overly long text is rejected rather than cut, except a title taken from `<title>`, which the administrator did not type. |
 | Export returns metadata and file lists; the zip is built by the client. | An artifact can have many versions of up to 25 MB each. Building the zip in the registry would not fit in the CPU time of one request on the current plan ([Workers Free limits](platform.md#workers-free-limits)); in the browser it costs the registry nothing but the downloads. |
 | File downloads are served as `application/octet-stream` attachments with a sandbox CSP. | The API is on the same origin as the admin UI and its session. Artifact HTML opened from the API must never run there; viewers use `/raw/`, which is isolated ([Isolation](overview.md#isolation)). |
