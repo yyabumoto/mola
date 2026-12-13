@@ -4,7 +4,9 @@ import {
   DEFAULT_TITLE,
   getArtifactWithVersions,
   listArtifacts,
+  setVisibility,
   updateArtifact,
+  type Visibility,
 } from "../db/artifacts";
 import { listPendingFiles } from "../db/pending-version-files";
 import { updateVersionNote } from "../db/versions";
@@ -15,6 +17,7 @@ import {
   uploadVersionFile,
 } from "../services/versions";
 import type { AppEnv } from "../types";
+import { passkeyOnly } from "./access";
 import { ApiError } from "./errors";
 import {
   artifactIdParam,
@@ -126,7 +129,8 @@ type Refusal =
   | "version-too-large"
   | "upload-in-progress"
   | "missing-index-html"
-  | "newer-version-exists";
+  | "newer-version-exists"
+  | "no-versions";
 
 /** The error for a reason returned by src/db or src/services. */
 function refusal(reason: Refusal): ApiError {
@@ -185,8 +189,42 @@ function refusal(reason: Refusal): ApiError {
         "newer_version_exists",
         "A version with a higher number is registered.",
       );
+    case "no-versions":
+      return new ApiError(
+        409,
+        "no_versions",
+        "The artifact has no registered version.",
+      );
   }
 }
+
+function parseVisibility(body: Record<string, unknown>): Visibility {
+  const value = body.visibility;
+  if (value !== "private" && value !== "public") {
+    throw new ApiError(
+      400,
+      "invalid_request",
+      'visibility must be "private" or "public".',
+      "visibility",
+    );
+  }
+  return value;
+}
+
+artifacts.put("/:id/visibility", passkeyOnly, async (c) => {
+  const id = artifactIdParam(c);
+  parseQuery(c, []);
+  const body = await readJsonObject(c);
+  rejectUnknownMembers(body, ["visibility"]);
+  const visibility = parseVisibility(body);
+  const result = await setVisibility(c.env.DB, id, visibility, Date.now());
+  if (!result.ok) {
+    throw refusal(result.reason);
+  }
+  return c.json(artifactResource(result.artifact));
+});
+
+artifacts.all("/:id/visibility", methodNotAllowed(["PUT"]));
 
 artifacts.post("/:id/pending-versions", async (c) => {
   const id = artifactIdParam(c);

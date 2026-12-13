@@ -1,8 +1,10 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { generateSessionId, hashSessionId } from "../../src/auth/sessions";
 import app from "../../src/index";
 import {
   insertArtifact,
+  insertSessionRow,
   insertVersion,
   randomArtifactId,
   trashArtifact,
@@ -93,6 +95,48 @@ async function insertArtifactAt(
     .run();
 }
 
+function putVisibility(
+  id: string,
+  body: string,
+  headers = json(),
+  search = "",
+): Promise<Response> {
+  return request("PUT", `/artifacts/${id}/visibility${search}`, headers, body);
+}
+
+async function fetchArtifact(id: string): Promise<ArtifactBody> {
+  const response = await request(
+    "GET",
+    `/artifacts/${id}`,
+    sameOrigin(session),
+  );
+  expect(response.status).toBe(200);
+  return (await response.json()) as ArtifactBody;
+}
+
+/** Creates a private artifact with version 1. */
+async function withVersion(): Promise<ArtifactBody> {
+  const { id } = await created();
+  await insertVersion(id, 1);
+  return fetchArtifact(id);
+}
+
+/** Creates a public artifact with version 1. */
+async function publicArtifact(): Promise<ArtifactBody> {
+  const { id } = await withVersion();
+  await env.DB.prepare(
+    "UPDATE artifacts SET visibility = 'public' WHERE id = ?1",
+  )
+    .bind(id)
+    .run();
+  return fetchArtifact(id);
+}
+
+/** Waits so that a later change gets a later updated_at. */
+function tick(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 5));
+}
+
 describe("authentication", () => {
   const existing = randomArtifactId();
 
@@ -111,6 +155,7 @@ describe("authentication", () => {
     ["PATCH", "/artifacts/not-an-id"],
     ["DELETE", `/artifacts/${existing}`],
     ["PUT", "/artifacts"],
+    ["PUT", `/artifacts/${existing}/visibility`],
   ];
 
   it.each(cases)(
@@ -524,6 +569,372 @@ describe("PATCH /artifacts/<id>", () => {
   });
 });
 
+describe("passkey only", () => {
+  const CLEAR_COOKIE =
+    "__Host-session=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict";
+  let oidc: string;
+
+  beforeAll(async () => {
+    oidc = await createSessionCookie("oidc");
+  });
+
+  it.each([
+    ["overall", { lastUsedAt: -60 * 1000, expiresAt: 0 }],
+    ["idle", { lastUsedAt: -60 * 60 * 1000, expiresAt: 60 * 60 * 1000 }],
+  ])(
+    "answers a session past its %s timeout with 401 and clears the cookie",
+    async (_, offsets) => {
+      const { id } = await withVersion();
+      const sessionId = generateSessionId();
+      const now = Date.now();
+      await insertSessionRow(await hashSessionId(sessionId), {
+        method: "passkey",
+        createdAt: now - 2 * 60 * 60 * 1000,
+        lastUsedAt: now + offsets.lastUsedAt,
+        expiresAt: now + offsets.expiresAt,
+      });
+      const response = await putVisibility(
+        id,
+        '{"visibility":"public"}',
+        json(sessionId),
+      );
+      await expectError(response, 401, "unauthenticated");
+      expect(response.headers.get("Set-Cookie")).toBe(CLEAR_COOKIE);
+    },
+  );
+
+  it("answers a passkey session with an Authorization header with 401 and leaves the artifact unchanged", async () => {
+    const artifact = await withVersion();
+    const response = await putVisibility(
+      artifact.id,
+      '{"visibility":"public"}',
+      { ...json(), Authorization: "Bearer x" },
+    );
+    await expectError(response, 401, "unauthenticated");
+    expect(await fetchArtifact(artifact.id)).toEqual(artifact);
+  });
+
+  it("answers a session started with OIDC with 403 passkey_required and leaves the artifact unchanged", async () => {
+    const artifact = await withVersion();
+    const response = await putVisibility(
+      artifact.id,
+      '{"visibility":"public"}',
+      json(oidc),
+    );
+    await expectError(response, 403, "passkey_required");
+    expect(await fetchArtifact(artifact.id)).toEqual(artifact);
+  });
+
+  it("answers a passkey session with 200 for the same request", async () => {
+    const { id } = await withVersion();
+    const response = await putVisibility(id, '{"visibility":"public"}');
+    expect(response.status).toBe(200);
+  });
+
+  it.each([
+    ["a malformed ID", "not-an-id"],
+    ["a missing artifact", randomArtifactId()],
+  ])("answers a session started with OIDC with 403 for %s", async (_, id) => {
+    await expectError(
+      await putVisibility(id, '{"visibility":"public"}', json(oidc)),
+      403,
+      "passkey_required",
+    );
+  });
+
+  it("answers a session started with OIDC with 403 before the query and the body are read", async () => {
+    const { id } = await withVersion();
+    await expectError(
+      await putVisibility(id, '{"visibility":"public"}', sameOrigin(oidc)),
+      403,
+      "passkey_required",
+    );
+    await expectError(
+      await putVisibility(id, "{", json(oidc)),
+      403,
+      "passkey_required",
+    );
+    await expectError(
+      await putVisibility(id, '{"visibility":"public"}', json(oidc), "?x=1"),
+      403,
+      "passkey_required",
+    );
+  });
+
+  it.each([
+    ["OIDC", () => oidc],
+    ["passkey", () => session],
+  ])(
+    "answers a %s session from another site with text/plain with 403 cross_origin_request",
+    async (_, sessionId) => {
+      const artifact = await withVersion();
+      const response = await putVisibility(
+        artifact.id,
+        '{"visibility":"public"}',
+        {
+          Cookie: `__Host-session=${sessionId()}`,
+          "Sec-Fetch-Site": "cross-site",
+          "Content-Type": "text/plain",
+        },
+      );
+      await expectError(response, 403, "cross_origin_request");
+      expect(await fetchArtifact(artifact.id)).toEqual(artifact);
+    },
+  );
+
+  it.each(["GET", "POST", "DELETE"])(
+    "answers %s /artifacts/<id>/visibility from a session started with OIDC with 405 and Allow: PUT",
+    async (method) => {
+      const { id } = await withVersion();
+      const response = await request(
+        method,
+        `/artifacts/${id}/visibility`,
+        json(oidc),
+      );
+      expect(response.headers.get("Allow")).toBe("PUT");
+      await expectError(response, 405, "method_not_allowed");
+    },
+  );
+
+  it("lets a session started with OIDC create, read and update an artifact", async () => {
+    const response = await create({ title: "Report" }, json(oidc));
+    expect(response.status).toBe(201);
+    const { id } = (await response.json()) as ArtifactBody;
+    expect(
+      (await request("GET", `/artifacts/${id}`, sameOrigin(oidc))).status,
+    ).toBe(200);
+    expect((await patch(id, '{"title":"Final"}', json(oidc))).status).toBe(200);
+  });
+});
+
+describe("PUT /artifacts/<id>/visibility", () => {
+  it("makes a private artifact with versions public and advances updatedAt", async () => {
+    const artifact = await withVersion();
+    await tick();
+    const response = await putVisibility(
+      artifact.id,
+      '{"visibility":"public"}',
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    const body = (await response.json()) as ArtifactBody;
+    expect(Object.keys(body)).toEqual(ARTIFACT_KEYS);
+    expect(body).toMatchObject({
+      id: artifact.id,
+      visibility: "public",
+      latestVersion: 1,
+    });
+    expect(Date.parse(body.updatedAt)).toBeGreaterThan(
+      Date.parse(artifact.updatedAt),
+    );
+    const { versions: _, ...fetched } = await fetchArtifact(artifact.id);
+    expect(fetched).toEqual(body);
+  });
+
+  it("makes a public artifact private and advances updatedAt", async () => {
+    const artifact = await publicArtifact();
+    await tick();
+    const response = await putVisibility(
+      artifact.id,
+      '{"visibility":"private"}',
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as ArtifactBody;
+    expect(body.visibility).toBe("private");
+    expect(Date.parse(body.updatedAt)).toBeGreaterThan(
+      Date.parse(artifact.updatedAt),
+    );
+  });
+
+  it.each([
+    ["public", publicArtifact],
+    ["private", withVersion],
+  ])(
+    "answers 200 and keeps updatedAt when the artifact is already %s",
+    async (visibility, make) => {
+      const artifact = await make();
+      await tick();
+      const response = await putVisibility(
+        artifact.id,
+        JSON.stringify({ visibility }),
+      );
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as ArtifactBody;
+      expect(body.visibility).toBe(visibility);
+      expect(body.updatedAt).toBe(artifact.updatedAt);
+    },
+  );
+
+  it("answers 409 no_versions for an artifact without versions made public, and 200 when it is made private", async () => {
+    const artifact = await created();
+    await expectError(
+      await putVisibility(artifact.id, '{"visibility":"public"}'),
+      409,
+      "no_versions",
+    );
+    expect((await fetchArtifact(artifact.id)).visibility).toBe("private");
+    expect(
+      (await putVisibility(artifact.id, '{"visibility":"private"}')).status,
+    ).toBe(200);
+  });
+
+  it.each([
+    ["a missing artifact made public", randomArtifactId(), "public"],
+    ["a missing artifact made private", randomArtifactId(), "private"],
+    ["a malformed ID", "not-an-id", "public"],
+  ])("answers %s with 404", async (_, id, visibility) => {
+    await expectError(
+      await putVisibility(id, JSON.stringify({ visibility })),
+      404,
+      "not_found",
+    );
+  });
+
+  it("answers 409 artifact_trashed for an artifact in the trash made public, and makes a public one in the trash private", async () => {
+    const { id } = await withVersion();
+    await trashArtifact(id);
+    await expectError(
+      await putVisibility(id, '{"visibility":"public"}'),
+      409,
+      "artifact_trashed",
+    );
+    expect((await fetchArtifact(id)).visibility).toBe("private");
+
+    const trashed = await publicArtifact();
+    await trashArtifact(trashed.id);
+    const before = await fetchArtifact(trashed.id);
+    const response = await putVisibility(
+      trashed.id,
+      '{"visibility":"private"}',
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as ArtifactBody;
+    expect(body.visibility).toBe("private");
+    expect(body.trashedAt).toBe(before.trashedAt);
+  });
+
+  it("answers 409 artifact_trashed for an artifact in the trash without versions made public", async () => {
+    const { id } = await created();
+    await trashArtifact(id);
+    await expectError(
+      await putVisibility(id, '{"visibility":"public"}'),
+      409,
+      "artifact_trashed",
+    );
+  });
+
+  it.each([
+    ["{}", "visibility"],
+    ['{"visibility":null}', "visibility"],
+    ['{"visibility":true}', "visibility"],
+    ['{"visibility":1}', "visibility"],
+    ['{"visibility":"Public"}', "visibility"],
+    ['{"visibility":"unlisted"}', "visibility"],
+    ['{"visibility":"public","title":"A"}', "title"],
+  ])("answers %s with 400 and the field", async (body, field) => {
+    const { id } = await withVersion();
+    await expectError(
+      await putVisibility(id, body),
+      400,
+      "invalid_request",
+      field,
+    );
+  });
+
+  it.each([
+    ["no Content-Type", {}],
+    ["text/plain", { "Content-Type": "text/plain" }],
+  ])("answers %s with 415", async (_, headers) => {
+    const { id } = await withVersion();
+    await expectError(
+      await putVisibility(id, '{"visibility":"public"}', {
+        ...sameOrigin(session),
+        ...headers,
+      }),
+      415,
+      "unsupported_media_type",
+    );
+  });
+
+  it.each([
+    ["invalid JSON", "{"],
+    ["an array", "[]"],
+  ])("answers %s with 400", async (_, body) => {
+    const { id } = await withVersion();
+    await expectError(await putVisibility(id, body), 400, "invalid_request");
+  });
+
+  it("checks the ID's format, then the query, then the body, before whether the artifact exists", async () => {
+    await expectError(
+      await putVisibility(
+        "not-an-id",
+        '{"visibility":"public"}',
+        json(),
+        "?x=1",
+      ),
+      404,
+      "not_found",
+    );
+    await expectError(
+      await putVisibility(randomArtifactId(), "{", json(), "?x=1"),
+      400,
+      "invalid_request",
+      "x",
+    );
+    await expectError(
+      await putVisibility(randomArtifactId(), "{"),
+      400,
+      "invalid_request",
+    );
+  });
+
+  it("moves the artifact to the top of the list only when the value changes", async () => {
+    /** The order of the IDs in GET /artifacts. */
+    async function order(ids: string[]): Promise<string[]> {
+      const listed: string[] = [];
+      let cursor: string | null = null;
+      for (;;) {
+        const response = await request(
+          "GET",
+          `/artifacts?limit=100${cursor === null ? "" : `&cursor=${cursor}`}`,
+          sameOrigin(session),
+        );
+        const body = (await response.json()) as ListBody;
+        listed.push(
+          ...body.artifacts.map((a) => a.id).filter((id) => ids.includes(id)),
+        );
+        if (body.nextCursor === null) {
+          return listed;
+        }
+        cursor = body.nextCursor;
+      }
+    }
+
+    const older = await withVersion();
+    await tick();
+    const newer = await withVersion();
+    await tick();
+    const ids = [older.id, newer.id];
+    expect(await order(ids)).toEqual([newer.id, older.id]);
+
+    await putVisibility(older.id, '{"visibility":"private"}');
+    expect(await order(ids)).toEqual([newer.id, older.id]);
+
+    await putVisibility(older.id, '{"visibility":"public"}');
+    expect(await order(ids)).toEqual([older.id, newer.id]);
+  });
+
+  it("still answers visibility in PATCH /artifacts/<id> with 400", async () => {
+    const { id } = await withVersion();
+    await expectError(
+      await patch(id, '{"visibility":"public"}'),
+      400,
+      "invalid_request",
+      "visibility",
+    );
+  });
+});
+
 describe("query parameters not defined for the endpoint", () => {
   it("answers POST /artifacts?x=1 with 400", async () => {
     const response = await request(
@@ -610,6 +1021,7 @@ describe("methods and paths", () => {
     ["OPTIONS", `/artifacts/${randomArtifactId()}`, "GET, HEAD, PATCH"],
     ["PUT", "/artifacts", "GET, HEAD, POST"],
     ["DELETE", "/artifacts", "GET, HEAD, POST"],
+    ["GET", `/artifacts/${randomArtifactId()}/visibility`, "PUT"],
   ])("answers %s %s with 405 and Allow: %s", async (method, path, allow) => {
     const response = await request(method, path, sameOrigin(session));
     expect(response.headers.get("Allow")).toBe(allow);
@@ -629,7 +1041,6 @@ describe("methods and paths", () => {
 
   it.each([
     `/artifacts/${randomArtifactId()}/`,
-    `/artifacts/${randomArtifactId()}/visibility`,
     `/artifacts/${randomArtifactId()}/restore`,
   ])("answers %s with 404 not_found", async (path) => {
     await expectError(
@@ -673,6 +1084,20 @@ describe("CORS", () => {
       expect(allowHeaders).toEqual([]);
     },
   );
+
+  it("answers PUT /artifacts/<id>/visibility from another site with application/json with 200 and without Access-Control-Allow-* headers", async () => {
+    const { id } = await withVersion();
+    const response = await putVisibility(id, '{"visibility":"public"}', {
+      Cookie: `__Host-session=${session}`,
+      "Sec-Fetch-Site": "cross-site",
+      "Content-Type": "application/json",
+    });
+    expect(response.status).toBe(200);
+    const allowHeaders = [...response.headers.keys()].filter((name) =>
+      name.startsWith("access-control-allow-"),
+    );
+    expect(allowHeaders).toEqual([]);
+  });
 });
 
 describe("failures", () => {

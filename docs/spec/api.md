@@ -307,10 +307,13 @@ Errors: `400 invalid_request`, `404 not_found`, `409 artifact_trashed`, `422 inv
 { "visibility": "public" }
 ```
 
-- `"public"`: the artifact must have at least one registered version (`409 no_versions` otherwise) and must not be in the trash (`409 artifact_trashed`).
-- `"private"`: the artifact becomes unavailable to viewers when the response is sent, and the cached content of the artifact is purged ([Visibility](overview.md#visibility)). This is allowed for an artifact in the trash as well, so it can be made private before it is restored.
+- `visibility` (required): `"public"` or `"private"`. Any other value is answered with `400 invalid_request`.
 
-Setting the visibility the artifact already has succeeds and changes nothing.
+When the value is `"public"`, the artifact must have at least one registered version (`409 no_versions` otherwise) and must not be in the trash (`409 artifact_trashed`).
+
+When the value is `"private"`, the artifact becomes unavailable to viewers when the response is sent, and the cached content of the artifact is purged ([Visibility](overview.md#visibility)). This is allowed for an artifact in the trash as well, so it can be made private before it is restored.
+
+Setting the visibility the artifact already has, when the checks above pass, succeeds and changes nothing; `updatedAt` stays as it was.
 
 Response: `200 OK` with the [Artifact](#artifact).
 
@@ -626,6 +629,7 @@ Errors: `401 unauthenticated`, `403 cross_origin_request`.
 | Each endpoint has one access class, and Session only and Passkey only endpoints refuse tokens whatever their permissions. | API tokens can be added without changing paths or methods: only the check of the class is added. Operations that only the admin UI may perform stay unavailable to tokens even if a token is given broad permissions by mistake. |
 | Visibility has its own endpoint, not a member of `PATCH /artifacts/<id>`. | Changing visibility is Passkey only while metadata edits are Write. A separate endpoint keeps the class of a request decided by its method and path alone, not by which members its body contains. |
 | Changing visibility is Passkey only in both directions. | Switching visibility is an operation of the admin UI, together with deleting and restoring. One class for the endpoint keeps the order of the checks in [Authentication and request checks](#authentication-and-request-checks) valid: the class is decided before the body is read. |
+| The Passkey only class is checked by one middleware, `passkeyOnly` in `src/api/access.ts`, attached to each Passkey only route before its handler. It runs after authentication and the origin check, and before the handler reads the path, query or body. When API tokens are accepted, the same middleware answers token requests with `403 session_required`. | The order of the checks in [Authentication and request checks](#authentication-and-request-checks) then follows from how the route is defined, not from each handler remembering to call a check first. Every Passkey only endpoint uses the same check, and the class is not kept in a second table of methods and paths beside the routes. A route defined without the middleware accepts sessions started with OIDC, so every Passkey only endpoint has a test that a session started with OIDC is answered with `403 passkey_required`. |
 | Restoring from the trash is Passkey only. | Restoring a public artifact makes it viewable again, which has the effect of making it public. |
 | Making public and deleting need a session started with a passkey; other admin UI operations accept a session started with OIDC. | [Publishing paths](overview.md#publishing-paths) allows making an artifact public and deleting only from the admin UI signed in with a passkey. A session started with OIDC is needed to register a passkey and to sign out after the first sign-in and after recovery, so limiting every Session only operation to passkey sessions would make those steps impossible. |
 | Signing out is `DELETE /session` and `DELETE /sessions`. | The API names resources and uses HTTP methods on them, as in `DELETE /artifacts/<id>`. Sending one instead of the other by mistake costs at most a new sign-in, because signing out of every session also ends the current one. |

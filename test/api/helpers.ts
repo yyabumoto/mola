@@ -4,12 +4,14 @@ import { insertSessionRow } from "../helpers";
 
 export const ORIGIN = "https://mola.example.workers.dev";
 
-/** Creates a valid passkey session and returns its cookie value. */
-export async function createSessionCookie(): Promise<string> {
+/** Creates a valid session, by default a passkey one, and returns its cookie value. */
+export async function createSessionCookie(
+  method: "oidc" | "passkey" = "passkey",
+): Promise<string> {
   const id = generateSessionId();
   const createdAt = Date.now() - 60 * 1000;
   await insertSessionRow(await hashSessionId(id), {
-    method: "passkey",
+    method,
     createdAt,
     lastUsedAt: createdAt,
     expiresAt: createdAt + 24 * 60 * 60 * 1000,
