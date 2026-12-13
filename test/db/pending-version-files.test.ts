@@ -291,9 +291,10 @@ describe("reserveFile within the limits per version", () => {
     ).toEqual({ ok: false, reason: "not-found" });
     const trashed = await withFiles(MAX_VERSION_FILES);
     await trashArtifact(trashed);
-    expect(await reserveFile(env.DB, trashed, 1, "new.html", 1, NOW)).toEqual(
-      { ok: false, reason: "artifact-trashed" },
-    );
+    expect(await reserveFile(env.DB, trashed, 1, "new.html", 1, NOW)).toEqual({
+      ok: false,
+      reason: "artifact-trashed",
+    });
   });
 
   it("reserves one of concurrent new paths at the last place under the limit on files", async () => {
