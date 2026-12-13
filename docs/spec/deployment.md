@@ -69,6 +69,8 @@ The deployment secrets are in the GitHub environment `production`, whose deploym
 | `CLOUDFLARE_D1_DATABASE_ID` | The ID of the D1 database `mola` | Masking the logs only |
 | `CLOUDFLARE_WORKERS_SUBDOMAIN` | The account subdomain (`<sub>` in `<sub>.workers.dev`) | Masking the logs only |
 
+`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are passed only to the steps that run wrangler against the account (`npm run db:migrate:remote` and `npm run deploy`), not to the whole `deploy` job. The other steps, such as `npm ci` and the admin UI build, run the code of dependencies that do not need the token, so a compromised dependency used only there cannot read it.
+
 The Cloudflare API token is a custom token for this account only, with these permissions:
 
 - Account / Workers Scripts / Edit
