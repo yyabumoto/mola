@@ -8,7 +8,11 @@ import {
   updateArtifact,
 } from "../../src/db/artifacts";
 import { getPendingVersion } from "../../src/db/pending-versions";
-import { deleteVersionRow, registerVersion } from "../../src/db/versions";
+import {
+  deleteVersionRow,
+  getVersionNumberState,
+  registerVersion,
+} from "../../src/db/versions";
 import { MAX_VERSION_BYTES, MAX_VERSION_FILES } from "../../src/limits";
 import {
   registerPendingVersion,
@@ -834,6 +838,43 @@ describe("uploadVersionFile", () => {
     expect(await reservations(id)).toEqual([
       { path: "index.html", size: 4, stored_at: NOW + 1 },
     ]);
+  });
+
+  it("keeps the file it created when another attempt records it and the version is registered before this upload records it", async () => {
+    const { id, number } = await artifactWithStarted();
+    // After Y creates the object and before Y records it, X uploads the same
+    // path and size, finds the object and records it, and the version is
+    // registered.
+    const bucket = wrap(env.BUCKET, {
+      put: (async (
+        key: string,
+        value: Parameters<R2Bucket["put"]>[1],
+        options?: R2PutOptions,
+      ) => {
+        const result = await env.BUCKET.put(key, value, options);
+        if (key.split("/").length > 2) {
+          expect(
+            await upload(id, number, "index.html", "AAAA", { now: NOW + 2 }),
+          ).toMatchObject({ ok: true, created: true });
+          expect(
+            await registerPendingVersion(
+              env.DB,
+              env.BUCKET,
+              id,
+              number,
+              null,
+              NOW + 3,
+            ),
+          ).toMatchObject({ ok: true, alreadyRegistered: false });
+        }
+        return result;
+      }) as R2Bucket["put"],
+    });
+    expect(
+      await upload(id, number, "index.html", "BBBB", { now: NOW + 1, bucket }),
+    ).toEqual({ ok: false, reason: "not-found" });
+    expect(await stored(id, number, "index.html")).toBe("BBBB");
+    expect(await getVersionNumberState(env.DB, id, number)).toBe("registered");
   });
 
   it("returns not-found for an upload whose reservation was deleted by registration before its put, without changing the registered files", async () => {
