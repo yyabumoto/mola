@@ -14,6 +14,7 @@ import {
   registerVersion,
 } from "../../src/db/versions";
 import { MAX_VERSION_BYTES, MAX_VERSION_FILES } from "../../src/limits";
+import { deleteVersion } from "../../src/services/deletion";
 import {
   registerPendingVersion,
   startVersion,
@@ -875,6 +876,41 @@ describe("uploadVersionFile", () => {
     ).toEqual({ ok: false, reason: "not-found" });
     expect(await stored(id, number, "index.html")).toBe("BBBB");
     expect(await getVersionNumberState(env.DB, id, number)).toBe("registered");
+  });
+
+  it("does not delete a file it did not create, even when its version has been deleted, and leaves it to the deletion sent again", async () => {
+    const { id, number } = await artifactWithRegisteredAndStarted();
+    // Before Y's put, X stores the same path and size, the version is
+    // registered, and only its row is deleted, as by a deletion whose R2
+    // step has not run yet.
+    const bucket = bucketBeforeFilePut(async () => {
+      expect(
+        await upload(id, number, "index.html", "AAAA", { now: NOW + 1 }),
+      ).toMatchObject({ ok: true, created: true });
+      expect(
+        await registerPendingVersion(
+          env.DB,
+          env.BUCKET,
+          id,
+          number,
+          null,
+          NOW + 2,
+        ),
+      ).toMatchObject({ ok: true, alreadyRegistered: false });
+      expect(await deleteVersionRow(env.DB, id, number, NOW + 3)).toEqual({
+        status: "deleted",
+      });
+    });
+    expect(
+      await upload(id, number, "index.html", "BBBB", { now: NOW + 4, bucket }),
+    ).toEqual({ ok: false, reason: "not-found" });
+    expect(await getVersionNumberState(env.DB, id, number)).toBe("unused");
+    expect(await stored(id, number, "index.html")).toBe("AAAA");
+
+    expect(
+      await deleteVersion(env.DB, env.BUCKET, id, number, NOW + 5),
+    ).toEqual({ ok: true });
+    expect(await listVersionFiles(env.BUCKET, id, number)).toEqual([]);
   });
 
   it("returns not-found for an upload whose reservation was deleted by registration before its put, without changing the registered files", async () => {
