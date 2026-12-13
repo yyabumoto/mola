@@ -30,8 +30,9 @@ The pipeline is the `CI` workflow in `.github/workflows/ci.yml`.
 
 | Job | Runs on | Does |
 |---|---|---|
-| `check` | Every pull request and every push to `main` | Lint, type check, the admin UI build and tests |
-| `latest` | Pushes to `main`, after `check` succeeds | Compares the head of `main` with the commit of the run and outputs whether they are the same |
+| `check` | Every pull request and every push to `main` | Lint, type check, the admin UI build, the check of the build output and the Worker tests |
+| `browser` | Every pull request and every push to `main`, in parallel with `check` | The admin UI tests and the end-to-end tests, in the official Playwright image ([Testing](admin-ui.md#testing) in admin-ui.md) |
+| `latest` | Pushes to `main`, after `check` and `browser` succeed | Compares the head of `main` with the commit of the run and outputs whether they are the same |
 | `deploy` | When `latest` outputs that the commit is the head of `main` | Builds the admin UI, applies migrations to the remote D1, then deploys the Worker with the static assets |
 
 - Pull requests are never deployed. Every push to `main` whose checks pass is deployed, so code merged into `main` runs on the public host right away. A feature that needs authentication is merged together with its authentication.
@@ -41,12 +42,13 @@ The pipeline is the `CI` workflow in `.github/workflows/ci.yml`.
 - Only the head of `main` is deployed. `latest` reads the head with `git ls-remote`; the repository is public, so no credentials are needed. When the commit of the run is not the head (the earlier run when pull requests are merged one after another, or a re-run of an old run), `latest` leaves a notice and succeeds, and `deploy` is skipped. The run for the head deploys the newer code. When the head cannot be read, `latest` fails.
 - On a re-run attempt, `deploy` checks the head again as its first step and fails if the commit is no longer the head. Re-running failed jobs or a specific job keeps the outputs of the jobs that are not re-run from the earlier attempt ([Re-running workflows and jobs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)), so without this check an old run could reuse an earlier output of `latest` and deploy old code. The first attempt of a run does not check again: if a newer commit is pushed after `latest`, its run waits in the workflow concurrency group until this run ends, and then deploys the newer commit.
 - `latest` has no environment and receives no secrets. A skipped run is therefore not recorded as a deployment of the `production` environment.
+- `check` and `browser` run in containers pinned by digest: the Node image for `check`, and the Playwright image, whose version matches the `playwright` and `@playwright/test` packages, for `browser`. Neither has an environment or receives secrets, so the tests run with no Cloudflare credentials, against the local D1 and R2 only.
 
 ### When a run fails
 
 | Failure | State | What to do |
 |---|---|---|
-| `check` | Nothing changed | Fix the code. |
+| `check` or `browser` | Nothing changed | Fix the code. |
 | Admin UI build in `deploy` | Nothing changed | Fix the cause. The same build runs in `check` first. |
 | `latest` cannot read the head of `main` | Nothing changed | Re-run the run. A skip because the commit is not the head is not a failure and needs nothing: the run for the head deploys. |
 | Migration (database not found, permissions, SQL error) | Migrations before the failed one are applied. The failed migration is rolled back and not recorded in `d1_migrations` ([wrangler d1 commands](https://developers.cloudflare.com/workers/wrangler/commands/d1/)). The Worker is unchanged. | Fix the failed migration file, or delete it and add the change under a new number, and merge into `main`. Keeping the failed file and adding a new one makes every later deploy fail on the old file first. See [Migrations](database.md#migrations) in database.md. |

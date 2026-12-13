@@ -14,7 +14,7 @@ The admin UI is where the administrator manages artifacts. It is a single-page a
 | Color scheme | Follows the OS (`prefers-color-scheme`), no toggle |
 | Devices | Desktop first; listing, switching visibility and deleting also work at phone width |
 | Location | `/manage/`. The root path `/` returns the same 404 as any path that does not exist. |
-| Testing | Screens and components: Vitest browser mode (Playwright, Chromium). End to end: Playwright against the built SPA on `wrangler dev`. |
+| Testing | Screens and components: Vitest browser mode (Playwright, Chromium). End to end: Playwright against the built SPA on `wrangler dev` ([Testing](#testing)). |
 
 ### Why a static SPA
 
@@ -74,7 +74,7 @@ The Content-Security-Policy:
 admin-ui/
   index.html        Vite entry point
   public/_headers   Response header rules, copied to dist/_headers
-  src/              SPA source (TypeScript and React)
+  src/              SPA source (TypeScript and React), with the component tests next to the files they test (*.test.tsx)
   tsconfig.json     Type checking with the DOM and JSX
   vite.config.ts
 dist/               Build output, not in git
@@ -101,3 +101,55 @@ The SPA is served from the static assets of the same Worker ([Static Assets](htt
 - The headers come from `_headers` ([Headers](https://developers.cloudflare.com/workers/static-assets/headers/)), with the paths written as public URLs including `/manage`. `/manage/*` does not match `/manage`, so `/manage` has its own rule with the same headers; if `/manage` ever serves the page instead of redirecting, it keeps the same policy. The rule for `/manage/assets/*` removes the `Cache-Control` of `/manage/*` with `! Cache-Control` before setting its own, because two rules that set the same header are joined with a comma.
 - `_headers` applies to every response from the static assets, including the fallback to `index.html` and the redirects, and is not served as a file. It is not applied to responses made by the Worker, so the Worker's responses carry none of these headers.
 - The static files and the Worker are deployed together by `wrangler deploy` ([deployment.md](deployment.md)).
+
+## Testing
+
+| Layer | Tool | What it checks |
+|---|---|---|
+| Worker | Vitest with the Cloudflare workers pool | API, `/artifact/`, `/raw/` and the database |
+| Admin UI screens and components | Vitest browser mode, with Playwright running Chromium | Screens and components in a real browser (DOM, iframes, CSS) |
+| End to end | Playwright | The built SPA served by `wrangler dev`, opened in Chromium |
+
+- The Worker tests and the admin UI tests are two projects in `vitest.config.ts`, `worker` and `admin-ui`, and `npm test` runs both. The Worker tests call the Worker directly and do not pass through the static assets.
+- Vitest browser mode and the Playwright end-to-end tests use the same Chromium: the one in the official Playwright Docker image, whose version matches the `playwright` and `@playwright/test` packages. Browsers are not downloaded with `npx playwright install`.
+- jsdom is not used: CSP, iframes and other real browser behavior cannot be checked with it.
+- Every test runs locally, in CI as on a developer's machine: `wrangler dev --local` with the local D1 and R2 (Miniflare). No test reaches the production Worker, D1 or R2, and the test jobs get no Cloudflare credentials.
+
+### Files and commands
+
+| Command | Runs |
+|---|---|
+| `npm test` | Both Vitest projects. Needs Chromium. |
+| `npm run test:worker` | The Worker tests only. Needs no browser. |
+| `npm run test:admin-ui` | The admin UI tests only. |
+| `npm run test:e2e` | The end-to-end tests in `e2e/`. Builds the SPA, starts `wrangler dev` on `127.0.0.1:8787` and runs the tests against it. |
+| `npm run check:build` | The check of the build output in `dist/` ([Check of the build output](#check-of-the-build-output)). |
+| `npm run test:check-build` | The tests of that check. |
+
+- Admin UI tests are `admin-ui/src/**/*.test.tsx`, next to the files they test, and render components with `vitest-browser-react`.
+- End-to-end tests are `e2e/*.spec.ts`, configured in `playwright.config.ts`.
+- In the development containers, the browser tests run in the `browser` service, which uses the Playwright image: `docker compose run --rm browser npm ci`, then `docker compose run --rm browser npm test` or `npm run test:e2e`. The `app` service has no browser and runs `npm run test:worker`. The two services keep separate `node_modules` volumes, because they run as different users on different images.
+
+### End-to-end tests
+
+The end-to-end tests check what the Worker tests cannot reach: the admin UI and the static asset routing as a browser gets them.
+
+- `/manage/` and a deep path under it load the SPA with the headers in [Response headers](#response-headers), and the page logs no CSP violation. Violations are collected from the `securitypolicyviolation` event and from the console; a test injects an inline style to show that a violation is detected.
+- A `fetch` from the page for a path under `/manage/` that is not a built file gets `index.html` with the same headers.
+- `/manage` and `/manage/index.html` are `307` redirects to `/manage/` with the same headers.
+- The hashed files under `/manage/assets/`, found in `index.html`, carry only `Cache-Control: public, max-age=31536000, immutable`.
+- `/` returns the same 404 as a path that does not exist (status, headers and body).
+- Navigations to `/api/v1/...`, `/artifact/...` and `/raw/...` are answered by the Worker, without the SPA's `index.html` or the `/manage/` headers.
+
+The expected header values are written in the tests from this document, not read from `_headers`, so a wrong change to `_headers` fails the tests.
+
+### Check of the build output
+
+`npm run check:build` (`scripts/check-build.ts`) fails when the build output would break the Content-Security-Policy:
+
+- `dist/index.html` has an inline script (a `<script>` without `src`, or with content), a `<style>` element, a `style` attribute or an event handler attribute (`on...`). `script-src 'self'` and `style-src 'self'` refuse all of them.
+- A file under `dist/assets/` has a `data:` URI with a media type (`data:<type>/<subtype>` followed by `;` or `,`). `data:` without a media type is not reported, so code that only mentions the scheme does not fail the check.
+
+### CI
+
+The `check` job runs the Worker tests and the check of the build output; the `browser` job runs the admin UI tests and the end-to-end tests in the Playwright image ([Deployment pipeline](deployment.md#deployment-pipeline)).
