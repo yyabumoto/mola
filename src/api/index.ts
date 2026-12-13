@@ -9,6 +9,7 @@ import {
   readSession,
 } from "../auth/sessions";
 import type { AppEnv } from "../types";
+import artifacts from "./artifacts";
 import { ApiError, apiError } from "./errors";
 import { methodNotAllowed } from "./requests";
 
@@ -75,6 +76,8 @@ api.delete("/sessions", async (c) => {
   return c.body(null, 204);
 });
 api.all("/sessions", methodNotAllowed(["DELETE"]));
+
+api.route("/artifacts", artifacts);
 
 // Registered last, after the authentication middleware, so a caller that is
 // not signed in gets 401 whatever the path.

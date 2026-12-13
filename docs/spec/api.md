@@ -179,7 +179,7 @@ Items with the same time in the sort order are ordered by ID, highest first, so 
 | `visibility` | `"private"` or `"public"` | [Visibility](overview.md#visibility). |
 | `latestVersion` | number or null | The highest registered version number. `null` when no version has been registered. |
 | `createdAt` | time | When the artifact was created. |
-| `updatedAt` | time | When the title, description or visibility last changed, or a version was registered or deleted. |
+| `updatedAt` | time | When the title, description or visibility last changed, or a version was registered or deleted. An update that sets the values the artifact already has does not change it. |
 | `trashedAt` | time or null | When the artifact was moved to the trash. `null` when it is not in the trash. |
 
 ### Version
@@ -243,11 +243,11 @@ An artifact in the trash can be read and exported. Of the endpoints that change 
 ```
 
 - `title` (optional): see [Text fields](#text-fields). When it is omitted, the title is `Untitled`, and registering the first version replaces it with the `<title>` of its `index.html` when there is one ([Register a version](#register-a-version)).
-- `description` (optional): string or `null`.
+- `description` (optional): string or `null`. A description of only whitespace is stored as `null`.
 
 Creates a private artifact with a new ID and no versions. Versions are added with [Start a version](#start-a-version) and [Register a version](#register-a-version).
 
-Response: `201 Created` with the [Artifact](#artifact) and a `Location` header with its URL.
+Response: `201 Created` with the [Artifact](#artifact) and a `Location` header with its path, `/api/v1/artifacts/<id>`.
 
 Errors: `400 invalid_request`, `422 invalid_field`.
 
@@ -293,7 +293,7 @@ Errors: `404 not_found`.
 - `title` (optional): a new title. It cannot be `null`.
 - `description` (optional): a new description, or `null` to remove it.
 
-At least one member is required. Members that are omitted are not changed.
+At least one member is required. Members that are omitted are not changed. An update that changes no value succeeds and leaves `updatedAt` as it was.
 
 Response: `200 OK` with the updated [Artifact](#artifact).
 
@@ -647,5 +647,6 @@ Errors: `401 unauthenticated`, `403 cross_origin_request`.
 | Whether a method is allowed for a path is decided by the path's form, before the artifact ID or version number is checked. | Like the access class, the answer depends only on the method and the path's form, so a malformed ID and an ID that does not exist get the same `405`. |
 | Errors have one shape with a stable `code`. | The admin UI and token clients act on `code` without parsing messages, and one shape lets each client handle every error in one place. |
 | Unknown request members and query parameters are rejected. | A misspelled member such as `descripton`, or a misspelled query parameter, would otherwise succeed without the effect the client meant. |
+| `Location` of a created artifact is a path, not an absolute URL. | RFC 9110 allows a relative reference, and the value stays the same when the registry moves from `workers.dev` to a custom domain. |
 | Cursors are not signed. | Only the administrator can call the list endpoints, and a cursor made up by hand can only start a page at another position of the same list, so it reads nothing the caller could not read anyway. Signing would add a secret key to manage. |
 | The base path has a version (`/api/v1/`). | CLI, CI and MCP clients are released separately from the registry, so a breaking change can be made under a new prefix while old clients keep working. |
