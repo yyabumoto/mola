@@ -26,10 +26,29 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
-      - run: npm test
+      - run: npm run check:build
+      - run: npm run test:check-build
+      - run: npm run test:worker
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
+      # The user of the runner, as in Playwright's example, so the workspace
+      # files keep their owner. Chromium needs the host IPC namespace for its
+      # shared memory.
+      options: --user 1001 --ipc=host
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm ci
+      - run: npm run test:admin-ui
+      - run: npm run test:e2e
 
   latest:
-    needs: check
+    needs: [check, browser]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
