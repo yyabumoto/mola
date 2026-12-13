@@ -9,7 +9,9 @@ import {
   readSession,
 } from "../auth/sessions";
 import type { AppEnv } from "../types";
-import { apiError } from "./errors";
+import artifacts from "./artifacts";
+import { ApiError, apiError } from "./errors";
+import { methodNotAllowed, parseQuery } from "./requests";
 
 const api = new Hono<AppEnv>();
 
@@ -63,16 +65,32 @@ api.use("*", async (c, next) => {
 });
 
 api.delete("/session", async (c) => {
+  parseQuery(c, []);
   await endSession(c);
   return c.body(null, 204);
 });
 
+api.all("/session", methodNotAllowed(["DELETE"]));
+
 api.delete("/sessions", async (c) => {
+  parseQuery(c, []);
   await endAllSessions(c);
   return c.body(null, 204);
 });
+api.all("/sessions", methodNotAllowed(["DELETE"]));
+
+api.route("/artifacts", artifacts);
+
+// Registered last, after the authentication middleware, so a caller that is
+// not signed in gets 401 whatever the path.
+api.all("*", (c) =>
+  apiError(c, 404, "not_found", "The path matches no endpoint."),
+);
 
 api.onError((err, c) => {
+  if (err instanceof ApiError) {
+    return apiError(c, err.status, err.code, err.message, err.field);
+  }
   // The error goes to the Workers logs only, never into the response body.
   console.error(err);
   return apiError(c, 500, "internal_error", "The registry failed.");

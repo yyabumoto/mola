@@ -112,7 +112,7 @@ The type of a file is determined by the extension of its path: the part of the l
 
 | Field | Scope | Notes |
 |---|---|---|
-| Title | Artifact | Required. Defaults to the HTML `<title>`. |
+| Title | Artifact | Required. An artifact created without a title is titled `Untitled`; while it is still `Untitled`, registering its first version replaces it with the HTML `<title>` of `index.html` when there is one. |
 | Description | Artifact | Optional. |
 | Version note | Version | Optional. What changed. |
 | Created / updated at | Artifact and version | Recorded automatically. |

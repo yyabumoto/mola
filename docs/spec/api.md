@@ -8,7 +8,7 @@ This document specifies the registry's HTTP API: the endpoints, their requests a
 
 Every endpoint is under `/api/v1/` on the registry's host. Paths in this document are relative to it: `/artifacts` means `/api/v1/artifacts`.
 
-A path that matches no endpoint is answered with `404 not_found`. A path that matches an endpoint with another method is answered with `405 method_not_allowed` and an `Allow` header.
+A path that matches no endpoint is answered with `404 not_found`. A path that matches an endpoint with another method is answered with `405 method_not_allowed` and an `Allow` header that lists the methods implemented for the path; `HEAD` is listed with `GET`. Whether a method is allowed is decided by the path's form alone, before the artifact ID or version number is checked. A path with a trailing `/` matches no endpoint.
 
 ### Callers
 
@@ -61,8 +61,10 @@ The API sends no CORS headers, so pages on other origins cannot read its respons
 ### Formats
 
 - Request and response bodies are JSON (`application/json`, UTF-8), except for file uploads and file downloads, which are the file's bytes.
-- A request with a JSON body must have `Content-Type: application/json`; otherwise it is answered with `415 unsupported_media_type`. A body that is not valid JSON, or that is not a JSON object, is answered with `400 invalid_request`.
-- Members not defined for a request are rejected with `400 invalid_request`, so a misspelled member is not ignored.
+- A request with a JSON body must have `Content-Type: application/json`, with or without parameters such as `charset=utf-8`; otherwise it is answered with `415 unsupported_media_type`. A body that is not valid JSON, or that is not a JSON object, is answered with `400 invalid_request`. When a member appears more than once in a body, its last value is used.
+- Members not defined for a request are rejected with `400 invalid_request`, so a misspelled member is not ignored. A member with the wrong type, or a required member that is missing, is answered with `400 invalid_request` as well.
+- Query parameters not defined for an endpoint, or given more than once, are answered with `400 invalid_request`. Query parameters are percent-decoded as UTF-8, with `+` read as a space; a value that is not valid UTF-8 after decoding is answered with `400 invalid_request`.
+- An endpoint documented with "No body" does not read the body or its `Content-Type`.
 - Member names are in camelCase.
 - Every response has `Cache-Control: no-store`.
 
@@ -94,6 +96,11 @@ Endpoints that address one file take its path in the query parameter `path`: `..
 
 The limit for each field is in [Limits](overview.md#limits). A character is a Unicode code point. Control characters are U+0000 to U+001F and U+007F to U+009F. A field that breaks these rules is answered with `422 invalid_field`.
 
+- The value stored for each of the three fields is the value with leading and trailing whitespace removed.
+- The whitespace removed is what ECMAScript's `String.prototype.trim()` removes: WhiteSpace (tab, U+000B, U+000C, U+0020, U+00A0, U+FEFF and the characters of general category Zs) and LineTerminator (line feed, carriage return, U+2028, U+2029). U+0085 is not among them; it is a control character and is answered with `422 invalid_field`.
+- A field that is not valid Unicode (an unpaired surrogate) is answered with `422 invalid_field`.
+- A value of the wrong type, such as a number, or `null` for the title, is answered with `400 invalid_request`.
+
 ### Errors
 
 Every error response from the registry has this body:
@@ -112,19 +119,19 @@ Every error response from the registry has this body:
 
 | Status | Code | Meaning |
 |---|---|---|
-| 400 | `invalid_request` | The body is not a JSON object, a member is missing, has the wrong type or is not defined, or a query parameter is invalid. |
+| 400 | `invalid_request` | The body is not a JSON object, a member is missing, has the wrong type or is not defined, a query parameter is invalid, or the `Content-Length` of a file upload is not a number of bytes or does not match the body. |
 | 401 | `unauthenticated` | No valid session, or an API token (not accepted yet). |
 | 403 | `cross_origin_request` | A state-changing session request that does not come from the registry's own origin. |
 | 403 | `session_required` | The endpoint is Session only or Passkey only and the request uses an API token. |
 | 403 | `passkey_required` | The endpoint is Passkey only and the session was started with OIDC. |
 | 404 | `not_found` | The artifact, version, pending version or file does not exist, or the path matches no endpoint. |
-| 405 | `method_not_allowed` | The path exists but not with this method. |
+| 405 | `method_not_allowed` | The path exists but not with this method. The `Allow` header lists the methods it accepts. |
 | 409 | `artifact_trashed` | The operation needs an artifact that is not in the trash. |
 | 409 | `artifact_not_trashed` | Restore was requested for an artifact that is not in the trash. |
 | 409 | `no_versions` | The artifact has no registered version, and the operation needs one. |
 | 409 | `last_version` | The version is the artifact's only version not already being deleted, and cannot be deleted. |
 | 409 | `file_exists` | The path is already reserved or stored in the pending version with another size. |
-| 409 | `upload_in_progress` | Registration was requested while a path of the pending version is reserved but not stored. |
+| 409 | `upload_in_progress` | Registration was requested while a path of the pending version is reserved but not stored, or a path was reserved while registration was in progress. |
 | 409 | `newer_version_exists` | A version with a higher number is registered. |
 | 411 | `length_required` | A file upload without `Content-Length`. |
 | 413 | `file_too_large` | A file is larger than the limit per file. |
@@ -135,7 +142,6 @@ Every error response from the registry has this body:
 | 422 | `unsupported_file_type` | A file's extension is not in [File types](overview.md#file-types). |
 | 422 | `too_many_files` | The file would give the version more files than the limit. |
 | 422 | `missing_index_html` | A version has no `index.html` at the top of the bundle. |
-| 422 | `title_required` | The artifact has no title and the version's `index.html` has no usable `<title>`. |
 | 500 | `internal_error` | The registry failed. The request can be sent again. |
 
 The limits are in [Limits](overview.md#limits).
@@ -144,7 +150,9 @@ A request can also fail before the registry answers, for example when the runtim
 
 ### Pagination
 
-List endpoints return at most `limit` items (default 50, at most 100) and a `nextCursor`. When `nextCursor` is not `null`, passing it as `cursor` returns the next page. A cursor is an opaque string; one that the registry did not issue is answered with `400 invalid_request`. An item that changes while the pages are being read can appear on two pages or on none.
+List endpoints return at most `limit` items (default 50, at most 100) and a `nextCursor`. `limit` is a decimal integer without leading zeros; any other value is answered with `400 invalid_request`. When `nextCursor` is not `null`, passing it as `cursor` returns the next page. A cursor is an opaque string, valid only with the `trashed` value of the request that returned it. A cursor that is not in the form the registry issues, or that was returned for the other `trashed` value, is answered with `400 invalid_request`.
+
+Items with the same time in the sort order are ordered by ID, highest first, so the order has no ties. An item that does not change while the pages are being read appears on exactly one page. An item that changes while the pages are being read can appear on two pages or on none.
 
 ## Resources
 
@@ -166,12 +174,12 @@ List endpoints return at most `limit` items (default 50, at most 100) and a `nex
 | Member | Type | Meaning |
 |---|---|---|
 | `id` | string | The artifact ID. |
-| `title` | string or null | The title. `null` only for an artifact created without a title whose first version has not been registered yet. |
+| `title` | string | The title. Never empty. `Untitled` for an artifact created without a title, until its first version is registered or a title is set. |
 | `description` | string or null | The description. |
 | `visibility` | `"private"` or `"public"` | [Visibility](overview.md#visibility). |
 | `latestVersion` | number or null | The highest registered version number. `null` when no version has been registered. |
 | `createdAt` | time | When the artifact was created. |
-| `updatedAt` | time | When the title, description or visibility last changed, or a version was registered or deleted. |
+| `updatedAt` | time | When the title, description or visibility last changed, or a version was registered or deleted. An update that sets the values the artifact already has does not change it. |
 | `trashedAt` | time or null | When the artifact was moved to the trash. `null` when it is not in the trash. |
 
 ### Version
@@ -234,12 +242,12 @@ An artifact in the trash can be read and exported. Of the endpoints that change 
 { "title": "Quarterly report", "description": "Figures for Q3" }
 ```
 
-- `title` (optional): see [Text fields](#text-fields). When it is omitted, the title is taken from the first registered version ([Register a version](#register-a-version)).
-- `description` (optional): string or `null`.
+- `title` (optional): see [Text fields](#text-fields). When it is omitted, the title is `Untitled`, and registering the first version replaces it with the `<title>` of its `index.html` when there is one ([Register a version](#register-a-version)).
+- `description` (optional): string or `null`. A description of only whitespace is stored as `null`.
 
 Creates a private artifact with a new ID and no versions. Versions are added with [Start a version](#start-a-version) and [Register a version](#register-a-version).
 
-Response: `201 Created` with the [Artifact](#artifact) and a `Location` header with its URL.
+Response: `201 Created` with the [Artifact](#artifact) and a `Location` header with its path, `/api/v1/artifacts/<id>`.
 
 Errors: `400 invalid_request`, `422 invalid_field`.
 
@@ -285,7 +293,7 @@ Errors: `404 not_found`.
 - `title` (optional): a new title. It cannot be `null`.
 - `description` (optional): a new description, or `null` to remove it.
 
-At least one member is required. Members that are omitted are not changed.
+At least one member is required. Members that are omitted are not changed. An update that changes no value succeeds and leaves `updatedAt` as it was.
 
 Response: `200 OK` with the updated [Artifact](#artifact).
 
@@ -364,7 +372,7 @@ Errors: `404 not_found`, `409 artifact_trashed`.
 
 `PUT /artifacts/<id>/pending-versions/<n>/file?path=<path>`
 
-The body is the file's bytes. `Content-Length` is required. The `Content-Type` of the request is ignored: the registry sets the type from the path ([File types](overview.md#file-types)). The path is given as in [File paths in URLs](#file-paths-in-urls).
+The body is the file's bytes. `Content-Length` is required, and must be a decimal number of bytes; any other value is answered with `400 invalid_request`. The `Content-Type` of the request is ignored: the registry sets the type from the path ([File types](overview.md#file-types)). The path is given as in [File paths in URLs](#file-paths-in-urls).
 
 The upload is checked before the file is stored:
 
@@ -383,13 +391,14 @@ The first upload of a path that passes these checks **reserves** the path with i
 - Uploads are idempotent. If an upload fails or gets no response, the client sends the same upload again (the same path, `Content-Length` and bytes), as many times as needed:
   - if the path is reserved but not stored, the upload stores the file, also while an earlier attempt may still be running, and is answered with `201`;
   - if the file is already stored with the same size (an earlier attempt stored it and its response was lost), nothing is written and the upload is answered with `200` and the stored file's [File entry](#file-entry).
+- If the body is not as long as `Content-Length`, the upload is answered with `400 invalid_request` and nothing is stored. The path stays reserved with that size, and sending the same upload again stores the file.
 - The registry compares sizes, not contents. When attempts for the same path send different bytes of the same size, the file stored is the body of one of them, and later attempts are answered as above.
 - A stored file cannot be replaced or removed: an upload of its path with another size is answered with `409 file_exists`. To change a file, start a new version.
 - While a path is reserved but not stored, the pending version cannot be registered (`409 upload_in_progress`). The client sends the upload again, or starts a new version. Because of this, every file of a registered version was stored before registration, and no file is added to a version after it is registered.
 
 Response: `201 Created` with the [File entry](#file-entry) when the upload stored the file; `200 OK` with the [File entry](#file-entry) when the file had already been stored.
 
-Errors: the table above, `400 invalid_request` (the `path` parameter), `404 not_found` (artifact or pending version), `409 artifact_trashed`.
+Errors: the table above, `400 invalid_request` (the `path` parameter, or a `Content-Length` that is not a number of bytes or does not match the body), `404 not_found` (artifact or pending version), `409 artifact_trashed`.
 
 #### List uploaded files
 
@@ -409,6 +418,8 @@ Response: `200 OK`:
 ```
 
 Both lists are in ascending order of the UTF-8 bytes of their paths. A path in `unfinished` may have an upload still running.
+
+The files of a pending version of an artifact in the trash are listed as well, as the artifact can be read.
 
 Errors: `404 not_found`.
 
@@ -441,18 +452,25 @@ The files of the version are the stored files of the pending version ([Upload a 
 
 | Check | Error |
 |---|---|
-| Every reserved path has been stored | `409 upload_in_progress` |
+| Every reserved path has been stored, and no path has been reserved since the first check | `409 upload_in_progress` |
 | There is an `index.html` | `422 missing_index_html` |
 | No registered version has a higher number | `409 newer_version_exists` |
-| The artifact has a title, or one can be taken from `index.html` | `422 title_required` |
 
-From the moment registration passes the first check, no new path can be reserved in the pending version; if a later check fails, paths can be reserved again.
+Paths can be reserved while registration is in progress. If a path has been reserved after the first check, registration is refused with `409 upload_in_progress`, and the client registers again once its uploads have finished.
 
 When every check passes, the version is registered and becomes the artifact's latest version immediately ([Versioning](overview.md#versioning)). If the artifact is public, viewers see it from then on. Because of the `newer_version_exists` check, the latest version is always the one registered last.
 
-If the artifact has no title, it gets the text of the first `<title>` element of `index.html`, as an HTML parser reads it, with leading and trailing whitespace removed, runs of whitespace replaced by one space, and cut to the title's length limit. If that text is empty or there is no `<title>`, registration is refused with `422 title_required`; the client sets a title with [Update an artifact's metadata](#update-an-artifacts-metadata) and registers again. An artifact that has a title keeps it.
+When the first version of an artifact is registered and the artifact's title is `Untitled`, the title is replaced with the text of the first `<title>` element of `index.html`: the first HTML `<title>` of the document, not one inside an SVG image or a `<template>`. In that text:
 
-When a check fails, the pending version stays as it is. After `upload_in_progress`, the client finishes its uploads, sending again those that failed, and registers again. After `missing_index_html` or `title_required`, it uploads `index.html` or sets a title and registers again.
+- numeric character references (`&#66;`, `&#x42;`) and the named references `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;` and `&nbsp;`, each with its semicolon, are replaced by the characters they stand for; a numeric reference to 0, to a surrogate or to a value above U+10FFFF becomes U+FFFD. Other named references are kept as written;
+- control characters are replaced by spaces, runs of whitespace are replaced by one space, and leading and trailing whitespace is removed;
+- the text is cut to the title's length limit.
+
+If that text is empty or there is no `<title>`, the title stays `Untitled` and the version is registered; the title can be set with [Update an artifact's metadata](#update-an-artifacts-metadata). An artifact whose title is not `Untitled`, or that already has a registered version, keeps its title.
+
+Only the first 1 MiB (1,048,576 bytes) of `index.html` is read for the title. A `<title>` that starts after it is not used, and one that is not closed within it ends there.
+
+When a check fails, the pending version stays as it is. After `upload_in_progress`, the client finishes its uploads, sending again those that failed, and registers again. After `missing_index_html`, it uploads `index.html` and registers again.
 
 Registration is idempotent. If `number` is already a registered version of the artifact (an earlier request registered it and its response was lost), nothing changes and the request is answered with `200` and that [Version](#version), before any other check. The body is not compared: the response shows the version as it was registered, and a different note is set with [Update a version note](#update-a-version-note). If the version has been deleted since, or its deletion has started, the number is answered with `404 not_found`, like any number that is neither pending nor registered.
 
@@ -623,11 +641,15 @@ Errors: `401 unauthenticated`, `403 cross_origin_request`.
 | Uploaded files cannot be replaced or removed from a pending version. | Files are never overwritten ([Storage layout](overview.md#storage-layout)). Starting a new version costs only a gap in the numbers. |
 | A pending version can be registered for 24 hours. | Storing a version must finish long before an artifact in the trash is permanently deleted ([Deleting](storage.md#deleting)). 24 hours is enough for an upload and a review in the preview. |
 | Registering an older pending version after a newer one has been registered is refused. | "A new version becomes the latest version immediately" ([Versioning](overview.md#versioning)) holds only if the version registered last has the highest number. |
-| The title is taken from `index.html` when the first version is registered, not when the artifact is created. | The artifact is created before any file is uploaded, so the HTML is not available when it is created. Taking it on the registry keeps the default the same for the admin UI, API tokens and the MCP server. |
+| The title is taken from `index.html` when the first version is registered, not when the artifact is created. | The artifact is created before any file is uploaded, so the HTML is not available when it is created. Taking it on the registry keeps the default the same for the admin UI, API tokens and the MCP server. Until then the title is `Untitled` rather than missing, so the API's `title` is always a string and the database column stays `NOT NULL`. |
+| The title is looked for only in the first 1 MiB of `index.html`. | Reading a 10 MB file to its end can take more than the CPU time of one request on Workers Free ([Workers Free limits](platform.md#workers-free-limits)); a request stopped for that would make every registration of the artifact's first version fail until a title is set. The `<title>` of a page is normally near its start, so the limit rarely changes the result, and when it does the title stays `Untitled` and can be set. |
 | Limits on title, description and version note lengths. | They keep the shell, link previews and lists bounded. Overly long text is rejected rather than cut, except a title taken from `<title>`, which the administrator did not type. |
 | Export returns metadata and file lists; the zip is built by the client. | An artifact can have many versions of up to 25 MB each. Building the zip in the registry would not fit in the CPU time of one request on the current plan ([Workers Free limits](platform.md#workers-free-limits)); in the browser it costs the registry nothing but the downloads. |
 | File downloads are served as `application/octet-stream` attachments with a sandbox CSP. | The API is on the same origin as the admin UI and its session. Artifact HTML opened from the API must never run there; viewers use `/raw/`, which is isolated ([Isolation](overview.md#isolation)). |
 | The origin of session requests is checked by Hono's `csrf` middleware, not by code written for the registry. | Security checks are left to a maintained library. The middleware does not check JSON requests and accepts a request when either `Sec-Fetch-Site` or `Origin` passes. Neither lets a browser send a cross-origin request with the session: a JSON request from another origin needs a CORS preflight that the API never allows, and browsers set both headers, so a cross-site request cannot carry the registry's `Origin`. The protection of JSON requests therefore depends on the API never sending `Access-Control-Allow-*` headers, which the tests check. |
+| Whether a method is allowed for a path is decided by the path's form, before the artifact ID or version number is checked. | Like the access class, the answer depends only on the method and the path's form, so a malformed ID and an ID that does not exist get the same `405`. |
 | Errors have one shape with a stable `code`. | The admin UI and token clients act on `code` without parsing messages, and one shape lets each client handle every error in one place. |
-| Unknown request members are rejected. | A misspelled member such as `descripton` would otherwise succeed without changing anything. |
+| Unknown request members and query parameters are rejected. | A misspelled member such as `descripton`, or a misspelled query parameter, would otherwise succeed without the effect the client meant. |
+| `Location` of a created artifact is a path, not an absolute URL. | RFC 9110 allows a relative reference, and the value stays the same when the registry moves from `workers.dev` to a custom domain. |
+| Cursors are not signed. | Only the administrator can call the list endpoints, and a cursor made up by hand can only start a page at another position of the same list, so it reads nothing the caller could not read anyway. Signing would add a secret key to manage. |
 | The base path has a version (`/api/v1/`). | CLI, CI and MCP clients are released separately from the registry, so a breaking change can be made under a new prefix while old clients keep working. |

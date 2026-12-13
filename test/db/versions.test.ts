@@ -1,8 +1,14 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { allocateVersionNumber, registerVersion } from "../../src/db/versions";
+import {
+  allocateVersionNumber,
+  getRegistrationState,
+  registerVersion,
+  updateVersionNote,
+} from "../../src/db/versions";
 import {
   insertArtifact,
+  insertPendingFileRow,
   insertPendingRow,
   insertVersion,
   randomArtifactId,
@@ -97,18 +103,122 @@ describe("allocateVersionNumber", () => {
   });
 });
 
-describe("registerVersion", () => {
-  /** An artifact with count allocated numbers, each recorded as pending at NOW. */
-  async function artifactWithPending(count: number): Promise<string> {
+/** The first check found one stored reservation, index.html, and no title to set. */
+const EXPECTED = { fileCount: 1, title: null };
+
+/**
+ * An artifact with count allocated numbers, each recorded as pending at NOW
+ * with index.html reserved and stored.
+ */
+async function artifactWithPending(
+  count: number,
+  insert: (id: string) => Promise<void> = insertArtifact,
+): Promise<string> {
+  const id = randomArtifactId();
+  await insert(id);
+  for (let i = 0; i < count; i++) {
+    const number = (await allocateVersionNumber(env.DB, id)) as number;
+    await insertPendingRow(id, number, NOW, NOW + DAY);
+    await insertPendingFileRow(id, number, "index.html", 10, NOW);
+  }
+  return id;
+}
+
+/** Inserts an artifact titled Untitled, as one created without a title. */
+async function insertUntitledArtifact(id: string): Promise<void> {
+  await env.DB.prepare(
+    "INSERT INTO artifacts (id, title, created_at, updated_at) VALUES (?1, 'Untitled', ?2, ?2)",
+  )
+    .bind(id, NOW)
+    .run();
+}
+
+async function titleOf(id: string): Promise<unknown> {
+  return env.DB.prepare("SELECT title FROM artifacts WHERE id = ?1")
+    .bind(id)
+    .first("title");
+}
+
+async function fileRows(id: string): Promise<unknown[]> {
+  const { results } = await env.DB.prepare(
+    "SELECT number, path FROM pending_version_files WHERE artifact_id = ?1 ORDER BY number, path",
+  )
+    .bind(id)
+    .all();
+  return results;
+}
+
+describe("getRegistrationState", () => {
+  it("reads the artifact, the pending version and its reservations", async () => {
+    const id = await artifactWithPending(1, insertUntitledArtifact);
+    await insertPendingFileRow(id, 1, "app.js", 3, null);
+    await insertPendingFileRow(id, 1, "INDEX.HTML", 3, NOW);
+    expect(await getRegistrationState(env.DB, id, 1, NOW)).toEqual({
+      artifact: { title: "Untitled", trashed: false, hasVersions: false },
+      registered: null,
+      pending: {
+        artifactId: id,
+        number: 1,
+        createdAt: NOW,
+        expiresAt: NOW + DAY,
+      },
+      fileCount: 3,
+      unstoredCount: 1,
+      hasIndexHtml: true,
+      newerExists: false,
+    });
+  });
+
+  it("reports index.html only when it is stored", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
-    for (let i = 0; i < count; i++) {
-      const number = (await allocateVersionNumber(env.DB, id)) as number;
-      await insertPendingRow(id, number, NOW, NOW + DAY);
-    }
-    return id;
-  }
+    await insertPendingRow(id, 1, NOW, NOW + DAY);
+    await insertPendingFileRow(id, 1, "index.html", 3, null);
+    expect(await getRegistrationState(env.DB, id, 1, NOW)).toMatchObject({
+      fileCount: 1,
+      unstoredCount: 1,
+      hasIndexHtml: false,
+    });
+  });
 
+  it("leaves out an expired pending version and reads registered and newer versions", async () => {
+    const id = await artifactWithPending(2);
+    await registerVersion(env.DB, id, 2, "two", NOW + 1, EXPECTED);
+    await trashArtifact(id);
+    const state = await getRegistrationState(env.DB, id, 1, NOW + DAY);
+    expect(state).toMatchObject({
+      artifact: { trashed: true, hasVersions: true },
+      registered: null,
+      pending: null,
+      newerExists: true,
+    });
+    expect(
+      (await getRegistrationState(env.DB, id, 2, NOW + 2)).registered,
+    ).toEqual({
+      artifactId: id,
+      number: 2,
+      note: "two",
+      createdAt: NOW + 1,
+      updatedAt: NOW + 1,
+    });
+  });
+
+  it("returns no artifact for a missing artifact", async () => {
+    expect(
+      await getRegistrationState(env.DB, randomArtifactId(), 1, NOW),
+    ).toEqual({
+      artifact: null,
+      registered: null,
+      pending: null,
+      fileCount: 0,
+      unstoredCount: 0,
+      hasIndexHtml: false,
+      newerExists: false,
+    });
+  });
+});
+
+describe("registerVersion", () => {
   async function snapshot(id: string): Promise<unknown> {
     const [artifact, versions, pending] = await env.DB.batch([
       env.DB.prepare("SELECT updated_at FROM artifacts WHERE id = ?1").bind(id),
@@ -128,7 +238,9 @@ describe("registerVersion", () => {
 
   it("inserts the versions row, deletes the pending row and advances the artifact's updated_at", async () => {
     const id = await artifactWithPending(1);
-    expect(await registerVersion(env.DB, id, 1, "first", NOW + 1)).toEqual({
+    expect(
+      await registerVersion(env.DB, id, 1, "first", NOW + 1, EXPECTED),
+    ).toEqual({
       ok: true,
       version: {
         artifactId: id,
@@ -150,9 +262,11 @@ describe("registerVersion", () => {
 
   it("returns the first version without changing anything when a registered number is registered again", async () => {
     const id = await artifactWithPending(1);
-    await registerVersion(env.DB, id, 1, "first", NOW + 1);
+    await registerVersion(env.DB, id, 1, "first", NOW + 1, EXPECTED);
     const before = await snapshot(id);
-    expect(await registerVersion(env.DB, id, 1, "second", NOW + 2)).toEqual({
+    expect(
+      await registerVersion(env.DB, id, 1, "second", NOW + 2, EXPECTED),
+    ).toEqual({
       ok: true,
       version: {
         artifactId: id,
@@ -169,7 +283,9 @@ describe("registerVersion", () => {
   it("returns not-found without changing anything for an expired number", async () => {
     const id = await artifactWithPending(1);
     const before = await snapshot(id);
-    expect(await registerVersion(env.DB, id, 1, null, NOW + DAY)).toEqual({
+    expect(
+      await registerVersion(env.DB, id, 1, null, NOW + DAY, EXPECTED),
+    ).toEqual({
       ok: false,
       reason: "not-found",
     });
@@ -181,11 +297,11 @@ describe("registerVersion", () => {
     await insertArtifact(id);
     await allocateVersionNumber(env.DB, id);
     const before = await snapshot(id);
-    expect(await registerVersion(env.DB, id, 1, null, NOW)).toEqual({
+    expect(await registerVersion(env.DB, id, 1, null, NOW, EXPECTED)).toEqual({
       ok: false,
       reason: "not-found",
     });
-    expect(await registerVersion(env.DB, id, 2, null, NOW)).toEqual({
+    expect(await registerVersion(env.DB, id, 2, null, NOW, EXPECTED)).toEqual({
       ok: false,
       reason: "not-found",
     });
@@ -194,9 +310,11 @@ describe("registerVersion", () => {
 
   it("returns not-found for a number deleted after registration without inserting a versions row", async () => {
     const id = await artifactWithPending(1);
-    await registerVersion(env.DB, id, 1, null, NOW + 1);
+    await registerVersion(env.DB, id, 1, null, NOW + 1, EXPECTED);
     await deleteVersion(id, 1);
-    expect(await registerVersion(env.DB, id, 1, null, NOW + 2)).toEqual({
+    expect(
+      await registerVersion(env.DB, id, 1, null, NOW + 2, EXPECTED),
+    ).toEqual({
       ok: false,
       reason: "not-found",
     });
@@ -211,7 +329,9 @@ describe("registerVersion", () => {
     const id = await artifactWithPending(1);
     await trashArtifact(id);
     const before = await snapshot(id);
-    expect(await registerVersion(env.DB, id, 1, null, NOW + 1)).toEqual({
+    expect(
+      await registerVersion(env.DB, id, 1, null, NOW + 1, EXPECTED),
+    ).toEqual({
       ok: false,
       reason: "artifact-trashed",
     });
@@ -220,9 +340,11 @@ describe("registerVersion", () => {
 
   it("returns newer-version-exists when a higher number is registered, keeping the pending row", async () => {
     const id = await artifactWithPending(2);
-    await registerVersion(env.DB, id, 2, null, NOW + 1);
+    await registerVersion(env.DB, id, 2, null, NOW + 1, EXPECTED);
     const before = await snapshot(id);
-    expect(await registerVersion(env.DB, id, 1, null, NOW + 2)).toEqual({
+    expect(
+      await registerVersion(env.DB, id, 1, null, NOW + 2, EXPECTED),
+    ).toEqual({
       ok: false,
       reason: "newer-version-exists",
     });
@@ -231,15 +353,22 @@ describe("registerVersion", () => {
 
   it("registers when a higher number was registered and then deleted", async () => {
     const id = await artifactWithPending(2);
-    await registerVersion(env.DB, id, 2, null, NOW + 1);
+    await registerVersion(env.DB, id, 2, null, NOW + 1, EXPECTED);
     await deleteVersion(id, 2);
-    const result = await registerVersion(env.DB, id, 1, null, NOW + 2);
+    const result = await registerVersion(
+      env.DB,
+      id,
+      1,
+      null,
+      NOW + 2,
+      EXPECTED,
+    );
     expect(result).toMatchObject({ ok: true, alreadyRegistered: false });
   });
 
   it("returns not-found for a missing artifact", async () => {
     expect(
-      await registerVersion(env.DB, randomArtifactId(), 1, null, NOW),
+      await registerVersion(env.DB, randomArtifactId(), 1, null, NOW, EXPECTED),
     ).toEqual({ ok: false, reason: "not-found" });
   });
 
@@ -247,7 +376,7 @@ describe("registerVersion", () => {
     const id = await artifactWithPending(1);
     const results = await Promise.all(
       Array.from({ length: 5 }, (_, i) =>
-        registerVersion(env.DB, id, 1, `note ${i}`, NOW + 1),
+        registerVersion(env.DB, id, 1, `note ${i}`, NOW + 1, EXPECTED),
       ),
     );
     const registered = results.filter(
@@ -284,8 +413,282 @@ describe("registerVersion", () => {
         return typeof value === "function" ? value.bind(target) : value;
       },
     });
-    await expect(registerVersion(db, id, 1, null, NOW + 1)).rejects.toThrow(
-      Error,
-    );
+    await expect(
+      registerVersion(db, id, 1, null, NOW + 1, EXPECTED),
+    ).rejects.toThrow(Error);
+  });
+
+  it("deletes the reservations of the registered version", async () => {
+    const id = await artifactWithPending(2);
+    await insertPendingFileRow(id, 1, "app.js", 3, NOW);
+    await registerVersion(env.DB, id, 1, null, NOW + 1, {
+      fileCount: 2,
+      title: null,
+    });
+    expect(await fileRows(id)).toEqual([{ number: 2, path: "index.html" }]);
+  });
+
+  it("returns upload-in-progress without changing anything while a reservation is not stored", async () => {
+    const id = await artifactWithPending(1);
+    await insertPendingFileRow(id, 1, "app.js", 3, null);
+    const before = await snapshot(id);
+    expect(
+      await registerVersion(env.DB, id, 1, null, NOW + 1, {
+        fileCount: 2,
+        title: null,
+      }),
+    ).toEqual({ ok: false, reason: "upload-in-progress" });
+    expect(await snapshot(id)).toEqual(before);
+    expect(await fileRows(id)).toHaveLength(2);
+  });
+
+  it("returns upload-in-progress when the number of reservations differs from the first check", async () => {
+    const id = await artifactWithPending(1);
+    // A path reserved and stored after the first check, which read one.
+    await insertPendingFileRow(id, 1, "app.js", 3, NOW);
+    const before = await snapshot(id);
+    expect(
+      await registerVersion(env.DB, id, 1, null, NOW + 1, EXPECTED),
+    ).toEqual({ ok: false, reason: "upload-in-progress" });
+    expect(await snapshot(id)).toEqual(before);
+  });
+
+  it.each([
+    ["no reservation", []],
+    ["only INDEX.HTML", ["INDEX.HTML"]],
+    ["only a/index.html", ["a/index.html"]],
+  ])(
+    "returns missing-index-html without changing anything with %s",
+    async (_, paths) => {
+      const id = randomArtifactId();
+      await insertArtifact(id);
+      await allocateVersionNumber(env.DB, id);
+      await insertPendingRow(id, 1, NOW, NOW + DAY);
+      for (const path of paths) {
+        await insertPendingFileRow(id, 1, path, 3, NOW);
+      }
+      const before = await snapshot(id);
+      expect(
+        await registerVersion(env.DB, id, 1, null, NOW + 1, {
+          fileCount: paths.length,
+          title: null,
+        }),
+      ).toEqual({ ok: false, reason: "missing-index-html" });
+      expect(await snapshot(id)).toEqual(before);
+    },
+  );
+
+  it("classifies an artifact in the trash before a reservation that is not stored", async () => {
+    const id = await artifactWithPending(1);
+    await insertPendingFileRow(id, 1, "app.js", 3, null);
+    await trashArtifact(id);
+    expect(
+      await registerVersion(env.DB, id, 1, null, NOW + 1, {
+        fileCount: 2,
+        title: null,
+      }),
+    ).toEqual({ ok: false, reason: "artifact-trashed" });
+  });
+
+  it("classifies a registered number before every other check", async () => {
+    const id = await artifactWithPending(2);
+    await registerVersion(env.DB, id, 1, null, NOW + 1, EXPECTED);
+    await registerVersion(env.DB, id, 2, null, NOW + 2, EXPECTED);
+    await trashArtifact(id);
+    expect(
+      await registerVersion(env.DB, id, 1, "again", NOW + DAY, {
+        fileCount: 5,
+        title: null,
+      }),
+    ).toMatchObject({ ok: true, alreadyRegistered: true });
+  });
+
+  it("classifies upload-in-progress before missing-index-html and newer-version-exists", async () => {
+    const id = randomArtifactId();
+    await insertArtifact(id);
+    await allocateVersionNumber(env.DB, id);
+    await allocateVersionNumber(env.DB, id);
+    await insertPendingRow(id, 1, NOW, NOW + DAY);
+    await insertPendingRow(id, 2, NOW, NOW + DAY);
+    await insertPendingFileRow(id, 2, "index.html", 3, NOW);
+    await registerVersion(env.DB, id, 2, null, NOW + 1, EXPECTED);
+    await insertPendingFileRow(id, 1, "app.js", 3, null);
+    expect(
+      await registerVersion(env.DB, id, 1, null, NOW + 2, {
+        fileCount: 1,
+        title: null,
+      }),
+    ).toEqual({ ok: false, reason: "upload-in-progress" });
+    await env.DB.prepare(
+      "UPDATE pending_version_files SET stored_at = ?2 WHERE artifact_id = ?1",
+    )
+      .bind(id, NOW)
+      .run();
+    expect(
+      await registerVersion(env.DB, id, 1, null, NOW + 2, {
+        fileCount: 1,
+        title: null,
+      }),
+    ).toEqual({ ok: false, reason: "missing-index-html" });
+  });
+
+  describe("title", () => {
+    it("sets the title of an Untitled artifact at its first version", async () => {
+      const id = await artifactWithPending(1, insertUntitledArtifact);
+      await registerVersion(env.DB, id, 1, null, NOW + 1, {
+        fileCount: 1,
+        title: "Report",
+      });
+      expect(await titleOf(id)).toBe("Report");
+    });
+
+    it("keeps the title at a later version", async () => {
+      const id = await artifactWithPending(2, insertUntitledArtifact);
+      await registerVersion(env.DB, id, 1, null, NOW + 1, EXPECTED);
+      await registerVersion(env.DB, id, 2, null, NOW + 2, {
+        fileCount: 1,
+        title: "Report",
+      });
+      expect(await titleOf(id)).toBe("Untitled");
+    });
+
+    it("keeps a title other than Untitled", async () => {
+      const id = await artifactWithPending(1);
+      await registerVersion(env.DB, id, 1, null, NOW + 1, {
+        fileCount: 1,
+        title: "Report",
+      });
+      expect(await titleOf(id)).toBe("Test artifact");
+    });
+
+    it("keeps Untitled when no title is given", async () => {
+      const id = await artifactWithPending(1, insertUntitledArtifact);
+      await registerVersion(env.DB, id, 1, null, NOW + 1, EXPECTED);
+      expect(await titleOf(id)).toBe("Untitled");
+    });
+
+    it("keeps the title when the registration is refused", async () => {
+      const id = await artifactWithPending(1, insertUntitledArtifact);
+      await insertPendingFileRow(id, 1, "app.js", 3, null);
+      await registerVersion(env.DB, id, 1, null, NOW + 1, {
+        fileCount: 2,
+        title: "Report",
+      });
+      expect(await titleOf(id)).toBe("Untitled");
+    });
+  });
+});
+
+describe("registerVersion with the title of a deleted first version", () => {
+  it("sets the title when the only other version was deleted", async () => {
+    const id = await artifactWithPending(2, insertUntitledArtifact);
+    await registerVersion(env.DB, id, 1, null, NOW + 1, EXPECTED);
+    await deleteVersion(id, 1);
+    await registerVersion(env.DB, id, 2, null, NOW + 2, {
+      fileCount: 1,
+      title: "Report",
+    });
+    expect(await titleOf(id)).toBe("Report");
+  });
+});
+
+describe("updateVersionNote", () => {
+  /** An artifact updated at NOW with version 1 registered at NOW with note "first". */
+  async function artifactWithVersion(): Promise<string> {
+    const id = await artifactWithPending(1);
+    await env.DB.prepare("UPDATE artifacts SET updated_at = ?2 WHERE id = ?1")
+      .bind(id, NOW)
+      .run();
+    await registerVersion(env.DB, id, 1, "first", NOW, EXPECTED);
+    return id;
+  }
+
+  async function versionRow(id: string): Promise<unknown> {
+    return env.DB.prepare(
+      "SELECT note, created_at, updated_at FROM versions WHERE artifact_id = ?1 AND number = 1",
+    )
+      .bind(id)
+      .first();
+  }
+
+  async function artifactUpdatedAt(id: string): Promise<unknown> {
+    return env.DB.prepare("SELECT updated_at FROM artifacts WHERE id = ?1")
+      .bind(id)
+      .first("updated_at");
+  }
+
+  it("changes the note and the version's updated_at, not the artifact's", async () => {
+    const id = await artifactWithVersion();
+    expect(await updateVersionNote(env.DB, id, 1, "second", NOW + 1)).toEqual({
+      ok: true,
+      version: {
+        artifactId: id,
+        number: 1,
+        note: "second",
+        createdAt: NOW,
+        updatedAt: NOW + 1,
+      },
+    });
+    expect(await versionRow(id)).toEqual({
+      note: "second",
+      created_at: NOW,
+      updated_at: NOW + 1,
+    });
+    expect(await artifactUpdatedAt(id)).toBe(NOW);
+  });
+
+  it("keeps updated_at when the note does not change", async () => {
+    const id = await artifactWithVersion();
+    expect(await updateVersionNote(env.DB, id, 1, "first", NOW + 1)).toEqual({
+      ok: true,
+      version: {
+        artifactId: id,
+        number: 1,
+        note: "first",
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+    });
+  });
+
+  it("removes the note with null", async () => {
+    const id = await artifactWithVersion();
+    await updateVersionNote(env.DB, id, 1, null, NOW + 1);
+    expect(await versionRow(id)).toEqual({
+      note: null,
+      created_at: NOW,
+      updated_at: NOW + 1,
+    });
+    await updateVersionNote(env.DB, id, 1, null, NOW + 2);
+    expect(await versionRow(id)).toMatchObject({ updated_at: NOW + 1 });
+  });
+
+  it("returns not-found for a pending number, a number never used and a missing artifact", async () => {
+    const id = await artifactWithPending(1);
+    expect(await updateVersionNote(env.DB, id, 1, "x", NOW)).toEqual({
+      ok: false,
+      reason: "not-found",
+    });
+    expect(await updateVersionNote(env.DB, id, 9, "x", NOW)).toEqual({
+      ok: false,
+      reason: "not-found",
+    });
+    expect(
+      await updateVersionNote(env.DB, randomArtifactId(), 1, "x", NOW),
+    ).toEqual({ ok: false, reason: "not-found" });
+  });
+
+  it("returns artifact-trashed without changing the version of an artifact in the trash", async () => {
+    const id = await artifactWithVersion();
+    await trashArtifact(id);
+    expect(await updateVersionNote(env.DB, id, 1, "second", NOW + 1)).toEqual({
+      ok: false,
+      reason: "artifact-trashed",
+    });
+    expect(await versionRow(id)).toEqual({
+      note: "first",
+      created_at: NOW,
+      updated_at: NOW,
+    });
   });
 });

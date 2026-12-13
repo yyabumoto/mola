@@ -1,0 +1,304 @@
+import { Hono } from "hono";
+import {
+  createArtifact,
+  DEFAULT_TITLE,
+  getArtifactWithVersions,
+  listArtifacts,
+  updateArtifact,
+} from "../db/artifacts";
+import { listPendingFiles } from "../db/pending-version-files";
+import { updateVersionNote } from "../db/versions";
+import {
+  registerPendingVersion,
+  startVersion,
+  uploadVersionFile,
+} from "../services/versions";
+import type { AppEnv } from "../types";
+import { ApiError } from "./errors";
+import {
+  artifactIdParam,
+  encodeCursor,
+  methodNotAllowed,
+  parseContentLength,
+  parseFilePath,
+  parsePagination,
+  parseQuery,
+  parseTextField,
+  parseTrashed,
+  readJsonObject,
+  rejectUnknownMembers,
+  versionNumberParam,
+} from "./requests";
+import { apiTime, artifactResource, versionResource } from "./resources";
+
+const artifacts = new Hono<AppEnv>();
+
+const METADATA_MEMBERS = ["title", "description"] as const;
+
+artifacts.get("/", async (c) => {
+  const query = parseQuery(c, ["trashed", "limit", "cursor"]);
+  const trashed = parseTrashed(query);
+  const { limit, after } = parsePagination(query, trashed);
+  const page = await listArtifacts(c.env.DB, { trashed, limit, after });
+  return c.json({
+    artifacts: page.artifacts.map(artifactResource),
+    nextCursor: page.next === null ? null : encodeCursor(trashed, page.next),
+  });
+});
+
+artifacts.post("/", async (c) => {
+  parseQuery(c, []);
+  const body = await readJsonObject(c);
+  rejectUnknownMembers(body, METADATA_MEMBERS);
+  const title = Object.hasOwn(body, "title")
+    ? parseTextField("title", body.title)
+    : DEFAULT_TITLE;
+  const description = Object.hasOwn(body, "description")
+    ? parseTextField("description", body.description)
+    : null;
+  const artifact = await createArtifact(
+    c.env.DB,
+    { title, description },
+    Date.now(),
+  );
+  c.header("Location", `/api/v1/artifacts/${artifact.id}`);
+  return c.json(artifactResource(artifact), 201);
+});
+
+artifacts.all("/", methodNotAllowed(["GET", "HEAD", "POST"]));
+
+artifacts.get("/:id", async (c) => {
+  const id = artifactIdParam(c);
+  parseQuery(c, []);
+  const found = await getArtifactWithVersions(c.env.DB, id);
+  if (found === null) {
+    throw new ApiError(404, "not_found", "The artifact does not exist.");
+  }
+  return c.json({
+    ...artifactResource(found.artifact),
+    versions: found.versions.map(versionResource),
+  });
+});
+
+artifacts.patch("/:id", async (c) => {
+  const id = artifactIdParam(c);
+  parseQuery(c, []);
+  const body = await readJsonObject(c);
+  rejectUnknownMembers(body, METADATA_MEMBERS);
+  const changes: { title?: string; description?: string | null } = {};
+  if (Object.hasOwn(body, "title")) {
+    changes.title = parseTextField("title", body.title);
+  }
+  if (Object.hasOwn(body, "description")) {
+    changes.description = parseTextField("description", body.description);
+  }
+  if (Object.keys(changes).length === 0) {
+    throw new ApiError(
+      400,
+      "invalid_request",
+      "The body must have title, description or both.",
+    );
+  }
+  const result = await updateArtifact(c.env.DB, id, changes, Date.now());
+  if (!result.ok) {
+    if (result.reason === "artifact-trashed") {
+      throw new ApiError(
+        409,
+        "artifact_trashed",
+        "The artifact is in the trash.",
+      );
+    }
+    throw new ApiError(404, "not_found", "The artifact does not exist.");
+  }
+  return c.json(artifactResource(result.artifact));
+});
+
+artifacts.all("/:id", methodNotAllowed(["GET", "HEAD", "PATCH"]));
+
+type Refusal =
+  | "not-found"
+  | "artifact-trashed"
+  | "length-mismatch"
+  | "file-exists"
+  | "upload-in-progress"
+  | "missing-index-html"
+  | "newer-version-exists";
+
+/** The error for a reason returned by src/db or src/services. */
+function refusal(reason: Refusal): ApiError {
+  switch (reason) {
+    case "not-found":
+      return new ApiError(
+        404,
+        "not_found",
+        "The artifact or version does not exist.",
+      );
+    case "artifact-trashed":
+      return new ApiError(
+        409,
+        "artifact_trashed",
+        "The artifact is in the trash.",
+      );
+    case "length-mismatch":
+      return new ApiError(
+        400,
+        "invalid_request",
+        "The body is not as long as Content-Length.",
+      );
+    case "file-exists":
+      return new ApiError(
+        409,
+        "file_exists",
+        "The path is already reserved or stored with another size.",
+      );
+    case "upload-in-progress":
+      return new ApiError(
+        409,
+        "upload_in_progress",
+        "A path of the version is reserved but not stored, or was reserved during registration.",
+      );
+    case "missing-index-html":
+      return new ApiError(
+        422,
+        "missing_index_html",
+        "The version has no index.html at the top of the bundle.",
+      );
+    case "newer-version-exists":
+      return new ApiError(
+        409,
+        "newer_version_exists",
+        "A version with a higher number is registered.",
+      );
+  }
+}
+
+artifacts.post("/:id/pending-versions", async (c) => {
+  const id = artifactIdParam(c);
+  parseQuery(c, []);
+  // The endpoint has no body, so neither the body nor Content-Type is read.
+  const result = await startVersion(c.env.DB, c.env.BUCKET, id, Date.now());
+  if (!result.ok) {
+    throw refusal(result.reason);
+  }
+  return c.json(
+    {
+      number: result.pending.number,
+      expiresAt: apiTime(result.pending.expiresAt),
+    },
+    201,
+  );
+});
+
+artifacts.all("/:id/pending-versions", methodNotAllowed(["POST"]));
+
+artifacts.put("/:id/pending-versions/:n/file", async (c) => {
+  const id = artifactIdParam(c);
+  const number = versionNumberParam(c, "n");
+  const path = parseFilePath(parseQuery(c, ["path"]));
+  const size = parseContentLength(c);
+  // The Content-Type of the request is ignored: R2 gets the type of the path.
+  const result = await uploadVersionFile(
+    c.env.DB,
+    c.env.BUCKET,
+    id,
+    number,
+    path,
+    size,
+    () => c.req.arrayBuffer(),
+    Date.now(),
+  );
+  if (!result.ok) {
+    throw refusal(result.reason);
+  }
+  return c.json(result.file, result.created ? 201 : 200);
+});
+
+artifacts.all("/:id/pending-versions/:n/file", methodNotAllowed(["PUT"]));
+
+artifacts.get("/:id/pending-versions/:n/files", async (c) => {
+  const id = artifactIdParam(c);
+  const number = versionNumberParam(c, "n");
+  parseQuery(c, []);
+  const result = await listPendingFiles(c.env.DB, id, number, Date.now());
+  if (result.status === "not-found") {
+    throw refusal("not-found");
+  }
+  return c.json({
+    number: result.pending.number,
+    expiresAt: apiTime(result.pending.expiresAt),
+    files: result.files,
+    unfinished: result.unfinished,
+  });
+});
+
+artifacts.all(
+  "/:id/pending-versions/:n/files",
+  methodNotAllowed(["GET", "HEAD"]),
+);
+
+artifacts.post("/:id/versions", async (c) => {
+  const id = artifactIdParam(c);
+  parseQuery(c, []);
+  const body = await readJsonObject(c);
+  rejectUnknownMembers(body, ["number", "note"]);
+  const number = body.number;
+  if (
+    typeof number !== "number" ||
+    !Number.isSafeInteger(number) ||
+    number < 1
+  ) {
+    throw new ApiError(
+      400,
+      "invalid_request",
+      "number must be a positive integer.",
+      "number",
+    );
+  }
+  const note = Object.hasOwn(body, "note")
+    ? parseTextField("note", body.note)
+    : null;
+  const result = await registerPendingVersion(
+    c.env.DB,
+    c.env.BUCKET,
+    id,
+    number,
+    note,
+    Date.now(),
+  );
+  if (!result.ok) {
+    throw refusal(result.reason);
+  }
+  return c.json(
+    versionResource(result.version),
+    result.alreadyRegistered ? 200 : 201,
+  );
+});
+
+artifacts.all("/:id/versions", methodNotAllowed(["POST"]));
+
+artifacts.patch("/:id/versions/:n", async (c) => {
+  const id = artifactIdParam(c);
+  const number = versionNumberParam(c, "n");
+  parseQuery(c, []);
+  const body = await readJsonObject(c);
+  rejectUnknownMembers(body, ["note"]);
+  if (!Object.hasOwn(body, "note")) {
+    throw new ApiError(400, "invalid_request", "note is required.", "note");
+  }
+  const note = parseTextField("note", body.note);
+  const result = await updateVersionNote(
+    c.env.DB,
+    id,
+    number,
+    note,
+    Date.now(),
+  );
+  if (!result.ok) {
+    throw refusal(result.reason);
+  }
+  return c.json(versionResource(result.version));
+});
+
+artifacts.all("/:id/versions/:n", methodNotAllowed(["PATCH"]));
+
+export default artifacts;
