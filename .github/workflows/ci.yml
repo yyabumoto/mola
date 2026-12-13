@@ -25,6 +25,7 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
+      - run: npm run build
       - run: npm test
 
   latest:
@@ -91,5 +92,6 @@ jobs:
         with:
           persist-credentials: false
       - run: npm ci
+      - run: npm run build
       - run: npm run db:migrate:remote
       - run: npm run deploy
