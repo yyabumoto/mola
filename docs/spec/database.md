@@ -144,9 +144,15 @@ The functions are in `src/db/pending-version-files.ts`.
 
 ### Registering
 
-`registerVersion` sends one `batch()` that inserts the `versions` row, advances `artifacts.updated_at` and deletes the `pending_versions` row. The insert carries the conditions of registration in its `WHERE` clause: the pending row exists and has not expired, the artifact is not in the trash, and no version with a higher number exists. The update and the delete apply only when the insert has added the row. The checks and the writes are therefore one transaction, and concurrent registrations of the same number register it once.
+Registration first reads everything it checks with `getRegistrationState`, in one `batch()`: the artifact, a registered version with the number, the pending version, the number of reservations in `pending_version_files`, how many of them are not stored, whether `index.html` is stored, and whether a version with a higher number exists. The caller passes the number of reservations it read to `registerVersion`.
 
-When nothing is inserted, the reason is read afterwards: the version is already registered, the artifact is in the trash or does not exist, the pending version does not exist or has expired, or a version with a higher number exists.
+`registerVersion` sends one `batch()` that inserts the `versions` row, advances `artifacts.updated_at` and deletes the `pending_versions` row, which deletes its reservations through the cascade. The insert carries the conditions of registration in its `WHERE` clause: the pending row exists and has not expired, the artifact is not in the trash, no version with a higher number exists, no reservation is not stored, the number of reservations equals the number read by the first check, and `index.html` is stored. The update and the delete apply only when the insert has added the row. The checks and the writes are therefore one transaction, and concurrent registrations of the same number register it once.
+
+The condition on the number of reservations refuses a registration when a path was reserved and stored after the first check; the condition on reservations not stored refuses one when a path is reserved and its file is not yet stored. The condition on `index.html` keeps `registerVersion` from registering a version without it even when called without the first check.
+
+The update also sets the title when the caller passes one: only when the artifact's title is `Untitled` and the artifact has no registered version other than this one. The condition is evaluated in the batch, after the insert, so a title set by [Update an artifact's metadata](api.md#update-an-artifacts-metadata) after the first check is kept.
+
+When nothing is inserted, the reason is read afterwards with `getRegistrationState` and classified in this order: the version is already registered; the artifact does not exist or is in the trash; the pending version does not exist or has expired; a reservation is not stored, or the number of reservations differs from the first check (`upload-in-progress`); `index.html` is not stored (`missing-index-html`); a version with a higher number exists.
 
 ### Expired pending versions
 

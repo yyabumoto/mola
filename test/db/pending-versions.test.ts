@@ -12,6 +12,7 @@ import {
 } from "../../src/storage/bundles";
 import {
   insertArtifact,
+  insertPendingFileRow,
   insertPendingRow,
   insertVersion,
   randomArtifactId,
@@ -178,7 +179,11 @@ describe("getPendingVersion", () => {
 
   it("returns not-found for a registered number", async () => {
     const { id, number } = await startedVersion();
-    await registerVersion(env.DB, id, number, null, NOW + 1);
+    await insertPendingFileRow(id, number, "index.html", 1, NOW);
+    await registerVersion(env.DB, id, number, null, NOW + 1, {
+      fileCount: 1,
+      title: null,
+    });
     expect(await getPendingVersion(env.DB, id, number, NOW + 2)).toEqual({
       status: "not-found",
     });
@@ -186,7 +191,11 @@ describe("getPendingVersion", () => {
 
   it("returns not-found for a number deleted after registration", async () => {
     const { id, number } = await startedVersion();
-    await registerVersion(env.DB, id, number, null, NOW + 1);
+    await insertPendingFileRow(id, number, "index.html", 1, NOW);
+    await registerVersion(env.DB, id, number, null, NOW + 1, {
+      fileCount: 1,
+      title: null,
+    });
     await env.DB.prepare(
       "DELETE FROM versions WHERE artifact_id = ?1 AND number = ?2",
     )

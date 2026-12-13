@@ -131,7 +131,7 @@ Every error response from the registry has this body:
 | 409 | `no_versions` | The artifact has no registered version, and the operation needs one. |
 | 409 | `last_version` | The version is the artifact's only version not already being deleted, and cannot be deleted. |
 | 409 | `file_exists` | The path is already reserved or stored in the pending version with another size. |
-| 409 | `upload_in_progress` | Registration was requested while a path of the pending version is reserved but not stored. |
+| 409 | `upload_in_progress` | Registration was requested while a path of the pending version is reserved but not stored, or a path was reserved while registration was in progress. |
 | 409 | `newer_version_exists` | A version with a higher number is registered. |
 | 411 | `length_required` | A file upload without `Content-Length`. |
 | 413 | `file_too_large` | A file is larger than the limit per file. |
@@ -449,11 +449,11 @@ The files of the version are the stored files of the pending version ([Upload a 
 
 | Check | Error |
 |---|---|
-| Every reserved path has been stored | `409 upload_in_progress` |
+| Every reserved path has been stored, and no path has been reserved since the first check | `409 upload_in_progress` |
 | There is an `index.html` | `422 missing_index_html` |
 | No registered version has a higher number | `409 newer_version_exists` |
 
-From the moment registration passes the first check, no new path can be reserved in the pending version; if a later check fails, paths can be reserved again.
+Paths can be reserved while registration is in progress. If a path has been reserved after the first check, registration is refused with `409 upload_in_progress`, and the client registers again once its uploads have finished.
 
 When every check passes, the version is registered and becomes the artifact's latest version immediately ([Versioning](overview.md#versioning)). If the artifact is public, viewers see it from then on. Because of the `newer_version_exists` check, the latest version is always the one registered last.
 

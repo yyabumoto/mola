@@ -8,7 +8,12 @@ import {
   deleteVersionFiles,
   putVersionFile,
 } from "../../src/storage/bundles";
-import { insertArtifact, randomArtifactId, trashArtifact } from "../helpers";
+import {
+  insertArtifact,
+  insertPendingFileRow,
+  randomArtifactId,
+  trashArtifact,
+} from "../helpers";
 
 const NOW = 1_800_000_000_000;
 const DAY = 24 * 60 * 60 * 1000;
@@ -186,7 +191,11 @@ describe("startVersion", () => {
     }
     const { number } = started.pending;
     await putVersionFile(env.BUCKET, id, number, "index.html", "<p>1</p>");
-    await registerVersion(env.DB, id, number, null, NOW + 1);
+    await insertPendingFileRow(id, number, "index.html", 8, NOW);
+    await registerVersion(env.DB, id, number, null, NOW + 1, {
+      fileCount: 1,
+      title: null,
+    });
     await env.DB.prepare(
       "DELETE FROM versions WHERE artifact_id = ?1 AND number = ?2",
     )
@@ -197,7 +206,12 @@ describe("startVersion", () => {
     expect(await getPendingVersion(env.DB, id, number, NOW + 2)).toEqual({
       status: "not-found",
     });
-    expect(await registerVersion(env.DB, id, number, null, NOW + 2)).toEqual({
+    expect(
+      await registerVersion(env.DB, id, number, null, NOW + 2, {
+        fileCount: 1,
+        title: null,
+      }),
+    ).toEqual({
       ok: false,
       reason: "not-found",
     });
