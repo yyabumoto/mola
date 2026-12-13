@@ -133,7 +133,9 @@ Not included: thumbnails, tags, categories.
 |---|---|
 | `/artifact/<id>` | Viewer page ("shell"). Shows the latest version. This is the only URL that is shared. |
 | `/raw/<id>/<version>/...` | Artifact content. Loaded by the shell in an iframe. Not shared directly. |
+| `/manage/` | Admin UI ([admin-ui.md](admin-ui.md)) |
 
+- The root path `/` returns the same 404 as any path that does not exist.
 - Viewers can switch to past versions from a selector in the shell page. The URL does not change.
 - There is no gallery or listing of artifacts.
 
@@ -235,7 +237,7 @@ The admin UI, its calls to the API and the viewing of private artifacts share on
 
 | Path | Status |
 |---|---|
-| Admin UI | First implementation |
+| Admin UI ([admin-ui.md](admin-ui.md)) | First implementation |
 | HTTP API with API tokens (CLI, CI) | In the design; implemented later. The admin UI is built as a client of this API. |
 | MCP server (Claude and other agents) | Later, as a thin wrapper over the API |
 

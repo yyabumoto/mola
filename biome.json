@@ -4,6 +4,7 @@
     "includes": [
       "src/**",
       "test/**",
+      "admin-ui/**",
       "*.ts",
       "*.json",
       "*.jsonc",

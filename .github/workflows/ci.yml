@@ -25,6 +25,7 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
+      - run: npm run build
       - run: npm test
 
   latest:
@@ -62,9 +63,6 @@ jobs:
       cancel-in-progress: false
     container:
       image: node:24.23.0-trixie@sha256:7d914ef53d195fe50cf52f47cf5c3db456b81979a83ebee005f89c88ec2a63e6
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       # Re-running failed jobs or a specific job can reuse the latest job's
       # output from an earlier attempt, so re-run attempts check the head
@@ -91,5 +89,15 @@ jobs:
         with:
           persist-credentials: false
       - run: npm ci
+      - run: npm run build
+      # Only the wrangler steps get the token in their environment, so the
+      # earlier steps, such as the admin UI build, do not. They share this
+      # container, so this does not isolate them from the token.
       - run: npm run db:migrate:remote
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - run: npm run deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
