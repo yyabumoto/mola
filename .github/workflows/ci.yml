@@ -90,8 +90,9 @@ jobs:
           persist-credentials: false
       - run: npm ci
       - run: npm run build
-      # Only the wrangler steps get the token, so that the code of other
-      # dependencies, such as the admin UI build, cannot read it.
+      # Only the wrangler steps get the token in their environment, so the
+      # earlier steps, such as the admin UI build, do not. They share this
+      # container, so this does not isolate them from the token.
       - run: npm run db:migrate:remote
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
