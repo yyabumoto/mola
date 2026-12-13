@@ -1,6 +1,7 @@
 import type { Context, Handler } from "hono";
 import { isArtifactId } from "../artifact-ids";
 import type { ArtifactPosition } from "../db/artifacts";
+import { contentTypeFor, isValidFilePath } from "../storage/files";
 import { ApiError, apiError } from "./errors";
 
 /**
@@ -222,6 +223,64 @@ function decodeQueryComponent(raw: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * The path query parameter of a file upload. Answers 400 when it is missing,
+ * 422 invalid_path when it breaks the file path rules and 422
+ * unsupported_file_type when its extension is not allowed.
+ */
+export function parseFilePath(query: Map<string, string>): string {
+  const path = query.get("path");
+  if (path === undefined) {
+    throw new ApiError(
+      400,
+      "invalid_request",
+      "The path query parameter is required.",
+      "path",
+    );
+  }
+  if (!isValidFilePath(path)) {
+    throw new ApiError(
+      422,
+      "invalid_path",
+      "The path breaks the file path rules.",
+    );
+  }
+  if (contentTypeFor(path) === null) {
+    throw new ApiError(
+      422,
+      "unsupported_file_type",
+      "The file type of the path is not allowed.",
+    );
+  }
+  return path;
+}
+
+const CONTENT_LENGTH_PATTERN = /^(0|[1-9][0-9]*)$/;
+
+/**
+ * The Content-Length of the request in bytes. Answers 411 when it is absent,
+ * as for a streamed body, and 400 when it is not a decimal number of bytes.
+ */
+export function parseContentLength(c: Context): number {
+  const value = c.req.header("Content-Length");
+  if (value === undefined) {
+    throw new ApiError(
+      411,
+      "length_required",
+      "The upload must be sent with Content-Length.",
+    );
+  }
+  const length = Number(value);
+  if (!CONTENT_LENGTH_PATTERN.test(value) || !Number.isSafeInteger(length)) {
+    throw new ApiError(
+      400,
+      "invalid_request",
+      "Content-Length must be a decimal number of bytes.",
+    );
+  }
+  return length;
 }
 
 /** The trashed query parameter: "true" or "false", false when absent. */

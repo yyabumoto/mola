@@ -119,7 +119,7 @@ Every error response from the registry has this body:
 
 | Status | Code | Meaning |
 |---|---|---|
-| 400 | `invalid_request` | The body is not a JSON object, a member is missing, has the wrong type or is not defined, or a query parameter is invalid. |
+| 400 | `invalid_request` | The body is not a JSON object, a member is missing, has the wrong type or is not defined, a query parameter is invalid, or the `Content-Length` of a file upload is not a number of bytes or does not match the body. |
 | 401 | `unauthenticated` | No valid session, or an API token (not accepted yet). |
 | 403 | `cross_origin_request` | A state-changing session request that does not come from the registry's own origin. |
 | 403 | `session_required` | The endpoint is Session only or Passkey only and the request uses an API token. |
@@ -372,7 +372,7 @@ Errors: `404 not_found`, `409 artifact_trashed`.
 
 `PUT /artifacts/<id>/pending-versions/<n>/file?path=<path>`
 
-The body is the file's bytes. `Content-Length` is required. The `Content-Type` of the request is ignored: the registry sets the type from the path ([File types](overview.md#file-types)). The path is given as in [File paths in URLs](#file-paths-in-urls).
+The body is the file's bytes. `Content-Length` is required, and must be a decimal number of bytes; any other value is answered with `400 invalid_request`. The `Content-Type` of the request is ignored: the registry sets the type from the path ([File types](overview.md#file-types)). The path is given as in [File paths in URLs](#file-paths-in-urls).
 
 The upload is checked before the file is stored:
 
@@ -391,13 +391,14 @@ The first upload of a path that passes these checks **reserves** the path with i
 - Uploads are idempotent. If an upload fails or gets no response, the client sends the same upload again (the same path, `Content-Length` and bytes), as many times as needed:
   - if the path is reserved but not stored, the upload stores the file, also while an earlier attempt may still be running, and is answered with `201`;
   - if the file is already stored with the same size (an earlier attempt stored it and its response was lost), nothing is written and the upload is answered with `200` and the stored file's [File entry](#file-entry).
+- If the body is not as long as `Content-Length`, the upload is answered with `400 invalid_request` and nothing is stored. The path stays reserved with that size, and sending the same upload again stores the file.
 - The registry compares sizes, not contents. When attempts for the same path send different bytes of the same size, the file stored is the body of one of them, and later attempts are answered as above.
 - A stored file cannot be replaced or removed: an upload of its path with another size is answered with `409 file_exists`. To change a file, start a new version.
 - While a path is reserved but not stored, the pending version cannot be registered (`409 upload_in_progress`). The client sends the upload again, or starts a new version. Because of this, every file of a registered version was stored before registration, and no file is added to a version after it is registered.
 
 Response: `201 Created` with the [File entry](#file-entry) when the upload stored the file; `200 OK` with the [File entry](#file-entry) when the file had already been stored.
 
-Errors: the table above, `400 invalid_request` (the `path` parameter), `404 not_found` (artifact or pending version), `409 artifact_trashed`.
+Errors: the table above, `400 invalid_request` (the `path` parameter, or a `Content-Length` that is not a number of bytes or does not match the body), `404 not_found` (artifact or pending version), `409 artifact_trashed`.
 
 #### List uploaded files
 
@@ -417,6 +418,8 @@ Response: `200 OK`:
 ```
 
 Both lists are in ascending order of the UTF-8 bytes of their paths. A path in `unfinished` may have an upload still running.
+
+The files of a pending version of an artifact in the trash are listed as well, as the artifact can be read.
 
 Errors: `404 not_found`.
 

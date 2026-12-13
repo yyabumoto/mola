@@ -7,6 +7,7 @@ export type ApiErrorStatus =
   | 404
   | 405
   | 409
+  | 411
   | 415
   | 422
   | 500;
@@ -19,8 +20,15 @@ export type ApiErrorCode =
   | "not_found"
   | "method_not_allowed"
   | "artifact_trashed"
+  | "file_exists"
+  | "upload_in_progress"
+  | "newer_version_exists"
+  | "length_required"
   | "unsupported_media_type"
   | "invalid_field"
+  | "invalid_path"
+  | "unsupported_file_type"
+  | "missing_index_html"
   | "internal_error";
 
 /**
