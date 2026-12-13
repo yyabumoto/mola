@@ -8,6 +8,7 @@ export type ApiErrorStatus =
   | 405
   | 409
   | 411
+  | 413
   | 415
   | 422
   | 500;
@@ -24,6 +25,7 @@ export type ApiErrorCode =
   | "upload_in_progress"
   | "newer_version_exists"
   | "length_required"
+  | "file_too_large"
   | "unsupported_media_type"
   | "invalid_field"
   | "invalid_path"

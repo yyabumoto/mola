@@ -17,6 +17,7 @@ import type { AppEnv } from "../types";
 import { ApiError } from "./errors";
 import {
   artifactIdParam,
+  checkFileSize,
   encodeCursor,
   methodNotAllowed,
   parseContentLength,
@@ -196,6 +197,7 @@ artifacts.put("/:id/pending-versions/:n/file", async (c) => {
   const number = versionNumberParam(c, "n");
   const path = parseFilePath(parseQuery(c, ["path"]));
   const size = parseContentLength(c);
+  checkFileSize(size);
   // The Content-Type of the request is ignored: R2 gets the type of the path.
   const result = await uploadVersionFile(
     c.env.DB,

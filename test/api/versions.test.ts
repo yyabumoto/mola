@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import app from "../../src/index";
+import { MAX_FILE_BYTES } from "../../src/limits";
 import {
   insertArtifact,
   insertPendingFileRow,
@@ -99,6 +100,21 @@ function direct(
       env,
     ),
   );
+}
+
+async function reservedPaths(id: string): Promise<string[]> {
+  const { results } = await env.DB.prepare(
+    "SELECT path FROM pending_version_files WHERE artifact_id = ?1 ORDER BY path",
+  )
+    .bind(id)
+    .all<{ path: string }>();
+  return results.map((row) => row.path);
+}
+
+/** The keys of the files of a version in R2, without its version marker. */
+async function fileKeys(id: string, number: number): Promise<string[]> {
+  const { objects } = await env.BUCKET.list({ prefix: `${id}/${number}/` });
+  return objects.map((object) => object.key);
 }
 
 function register(id: string, body: unknown): Promise<Response> {
@@ -380,6 +396,55 @@ describe("upload a file", () => {
       await upload(id, number, "index.html", "x"),
       409,
       "artifact_trashed",
+    );
+  });
+
+  it("answers a Content-Length over the limit per file with 413 file_too_large, without a reservation or an R2 object", async () => {
+    const id = await newArtifact();
+    const number = await started(id);
+    await expectError(
+      await direct(
+        "PUT",
+        `/artifacts/${id}/pending-versions/${number}/file?path=index.html`,
+        { "Content-Length": String(MAX_FILE_BYTES + 1) },
+        "x",
+      ),
+      413,
+      "file_too_large",
+    );
+    expect(await reservedPaths(id)).toEqual([]);
+    expect(await fileKeys(id, number)).toEqual([]);
+  });
+
+  it("stores a file of exactly the limit per file", async () => {
+    const id = await newArtifact();
+    const number = await started(id);
+    const response = await upload(
+      id,
+      number,
+      "data.txt",
+      "x".repeat(MAX_FILE_BYTES),
+    );
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({
+      path: "data.txt",
+      size: MAX_FILE_BYTES,
+    });
+  });
+
+  it("checks the file type before the limit per file, and the limit per file before the pending version", async () => {
+    const id = await newArtifact();
+    const path = `/artifacts/${id}/pending-versions/7/file`;
+    const tooLarge = { "Content-Length": String(MAX_FILE_BYTES + 1) };
+    await expectError(
+      await direct("PUT", `${path}?path=a.exe`, tooLarge, "x"),
+      422,
+      "unsupported_file_type",
+    );
+    await expectError(
+      await direct("PUT", `${path}?path=index.html`, tooLarge, "x"),
+      413,
+      "file_too_large",
     );
   });
 });
