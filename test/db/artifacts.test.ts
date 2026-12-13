@@ -7,6 +7,7 @@ import {
   getArtifactState,
   getArtifactWithVersions,
   listArtifacts,
+  setVisibility,
   updateArtifact,
 } from "../../src/db/artifacts";
 import {
@@ -371,6 +372,137 @@ describe("updateArtifact", () => {
       reason: "artifact-trashed",
     });
     expect(await artifactRow(id)).toEqual(before);
+  });
+});
+
+describe("setVisibility", () => {
+  /** Creates a private artifact with updated_at NOW and the given versions. */
+  async function created(versions: number[] = [1]): Promise<string> {
+    const artifact = await createArtifact(
+      env.DB,
+      { title: "Report", description: "Q3" },
+      NOW,
+    );
+    for (const number of versions) {
+      await insertVersion(artifact.id, number);
+    }
+    return artifact.id;
+  }
+
+  async function makePublic(id: string): Promise<void> {
+    await env.DB.prepare(
+      "UPDATE artifacts SET visibility = 'public' WHERE id = ?1",
+    )
+      .bind(id)
+      .run();
+  }
+
+  it("makes an artifact with versions public and returns it", async () => {
+    const id = await created([1, 3]);
+    const result = await setVisibility(env.DB, id, "public", NOW + 1);
+    expect(result).toEqual({
+      ok: true,
+      artifact: {
+        id,
+        title: "Report",
+        description: "Q3",
+        visibility: "public",
+        latestVersion: 3,
+        createdAt: NOW,
+        updatedAt: NOW + 1,
+        trashedAt: null,
+      },
+    });
+    expect(await artifactRow(id)).toEqual(
+      expect.objectContaining({ visibility: "public", updated_at: NOW + 1 }),
+    );
+  });
+
+  it("makes a public artifact private and advances updated_at", async () => {
+    const id = await created();
+    await makePublic(id);
+    const result = await setVisibility(env.DB, id, "private", NOW + 1);
+    expect(result.ok && result.artifact.visibility).toBe("private");
+    expect(await artifactRow(id)).toEqual(
+      expect.objectContaining({ visibility: "private", updated_at: NOW + 1 }),
+    );
+  });
+
+  it("succeeds and keeps updated_at when the value does not change", async () => {
+    const privateId = await created();
+    const publicId = await created();
+    await makePublic(publicId);
+    const toPrivate = await setVisibility(
+      env.DB,
+      privateId,
+      "private",
+      NOW + 1,
+    );
+    const toPublic = await setVisibility(env.DB, publicId, "public", NOW + 1);
+    expect(toPrivate.ok && toPrivate.artifact.updatedAt).toBe(NOW);
+    expect(toPublic.ok && toPublic.artifact.updatedAt).toBe(NOW);
+    expect((await artifactRow(privateId))?.updated_at).toBe(NOW);
+    expect((await artifactRow(publicId))?.updated_at).toBe(NOW);
+  });
+
+  it("returns no-versions and leaves the row unchanged when an artifact without versions is made public, and makes it private", async () => {
+    const id = await created([]);
+    const before = await artifactRow(id);
+    expect(await setVisibility(env.DB, id, "public", NOW + 1)).toEqual({
+      ok: false,
+      reason: "no-versions",
+    });
+    expect(await artifactRow(id)).toEqual(before);
+    const result = await setVisibility(env.DB, id, "private", NOW + 1);
+    expect(result.ok && result.artifact.visibility).toBe("private");
+  });
+
+  it("returns not-found for a missing artifact", async () => {
+    for (const visibility of ["public", "private"] as const) {
+      expect(
+        await setVisibility(env.DB, randomArtifactId(), visibility, NOW),
+      ).toEqual({ ok: false, reason: "not-found" });
+    }
+  });
+
+  it("returns artifact-trashed when an artifact in the trash is made public, and makes a public one in the trash private", async () => {
+    const id = await created();
+    await trashArtifact(id);
+    const before = await artifactRow(id);
+    expect(await setVisibility(env.DB, id, "public", NOW + 1)).toEqual({
+      ok: false,
+      reason: "artifact-trashed",
+    });
+    expect(await artifactRow(id)).toEqual(before);
+
+    await makePublic(id);
+    const result = await setVisibility(env.DB, id, "private", NOW + 1);
+    expect(result.ok && result.artifact.visibility).toBe("private");
+    expect(await artifactRow(id)).toEqual({
+      ...before,
+      visibility: "private",
+      updated_at: NOW + 1,
+    });
+  });
+
+  it("returns artifact-trashed when an artifact in the trash without versions is made public", async () => {
+    const id = await created([]);
+    await trashArtifact(id);
+    expect(await setVisibility(env.DB, id, "public", NOW + 1)).toEqual({
+      ok: false,
+      reason: "artifact-trashed",
+    });
+  });
+
+  it("changes no other column", async () => {
+    const id = await created();
+    const before = await artifactRow(id);
+    await setVisibility(env.DB, id, "public", NOW + 1);
+    expect(await artifactRow(id)).toEqual({
+      ...before,
+      visibility: "public",
+      updated_at: NOW + 1,
+    });
   });
 });
 

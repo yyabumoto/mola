@@ -4,11 +4,13 @@ import type { Version } from "./versions";
 /** The title of an artifact created without one. */
 export const DEFAULT_TITLE = "Untitled";
 
+export type Visibility = "private" | "public";
+
 export interface Artifact {
   id: string;
   title: string;
   description: string | null;
-  visibility: "private" | "public";
+  visibility: Visibility;
   /** The highest registered version number; null without versions. */
   latestVersion: number | null;
   createdAt: number;
@@ -20,7 +22,7 @@ interface ArtifactRow {
   id: string;
   title: string;
   description: string | null;
-  visibility: "private" | "public";
+  visibility: Visibility;
   latest_version: number | null;
   created_at: number;
   updated_at: number;
@@ -231,6 +233,53 @@ export async function updateArtifact(
   }
   throw new Error(
     `Updating artifact ${id} changed no row, and no reason was found`,
+  );
+}
+
+export type SetVisibilityResult =
+  | { ok: true; artifact: Artifact }
+  | { ok: false; reason: "not-found" | "artifact-trashed" | "no-versions" };
+
+/**
+ * Sets the visibility of an artifact. Making it public needs a registered
+ * version and an artifact not in the trash; making it private is allowed in
+ * the trash as well. updated_at is set to now only when the value changes.
+ */
+export async function setVisibility(
+  db: D1Database,
+  id: string,
+  visibility: Visibility,
+  now: number,
+): Promise<SetVisibilityResult> {
+  const [updated, selected] = await db.batch([
+    db
+      .prepare(
+        `UPDATE artifacts
+         SET visibility = ?2,
+             updated_at = CASE WHEN visibility IS NOT ?2 THEN ?3 ELSE updated_at END
+         WHERE id = ?1
+           AND (?2 = 'private'
+                OR (trashed_at IS NULL
+                    AND EXISTS (SELECT 1 FROM versions WHERE artifact_id = ?1)))`,
+      )
+      .bind(id, visibility, now),
+    db.prepare(`${SELECT_ARTIFACT} WHERE a.id = ?1`).bind(id),
+  ]);
+  const row = selected.results[0] as ArtifactRow | undefined;
+  if (updated.meta.changes === 1 && row !== undefined) {
+    return { ok: true, artifact: toArtifact(row) };
+  }
+  if (row === undefined) {
+    return { ok: false, reason: "not-found" };
+  }
+  if (row.trashed_at !== null) {
+    return { ok: false, reason: "artifact-trashed" };
+  }
+  if (row.latest_version === null) {
+    return { ok: false, reason: "no-versions" };
+  }
+  throw new Error(
+    `Setting the visibility of artifact ${id} changed no row, and no reason was found`,
   );
 }
 
