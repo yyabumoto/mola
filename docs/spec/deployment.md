@@ -10,6 +10,7 @@ This document specifies the Cloudflare resources of the registry, how they are d
 | D1 database | `mola`, bound as `DB` | `d1_databases` in `wrangler.jsonc` ([database.md](database.md)) |
 | R2 bucket | `mola`, bound as `BUCKET` | `r2_buckets` in `wrangler.jsonc` |
 | Host name | `mola.<account-subdomain>.workers.dev` | `workers_dev` in `wrangler.jsonc` |
+| Static assets | The admin UI built into `dist/`, served under `/manage/` | `assets` in `wrangler.jsonc` ([Serving on Cloudflare](admin-ui.md#serving-on-cloudflare) in admin-ui.md) |
 
 - `workers_dev` is `true`. It is already true by default when the Worker has no routes, but it is set so that the host is defined in the repository; a change made in the dashboard is reverted by the next deploy ([workers.dev](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)).
 - `preview_urls` is `false`, so that version preview URLs do not run old code against the production D1 and R2 on another host name ([preview URLs](https://developers.cloudflare.com/workers/configuration/previews/), [The workers.dev subdomain](platform.md#the-workersdev-subdomain)). The key is kept explicit because omitting it leaves the current setting unchanged.
@@ -29,12 +30,12 @@ The pipeline is the `CI` workflow in `.github/workflows/ci.yml`.
 
 | Job | Runs on | Does |
 |---|---|---|
-| `check` | Every pull request and every push to `main` | Lint, type check and tests |
+| `check` | Every pull request and every push to `main` | Lint, type check, the admin UI build and tests |
 | `latest` | Pushes to `main`, after `check` succeeds | Compares the head of `main` with the commit of the run and outputs whether they are the same |
-| `deploy` | When `latest` outputs that the commit is the head of `main` | Applies migrations to the remote D1, then deploys the Worker |
+| `deploy` | When `latest` outputs that the commit is the head of `main` | Builds the admin UI, applies migrations to the remote D1, then deploys the Worker with the static assets |
 
 - Pull requests are never deployed. Every push to `main` whose checks pass is deployed, so code merged into `main` runs on the public host right away. A feature that needs authentication is merged together with its authentication.
-- `deploy` runs `npm run db:migrate:remote` before `npm run deploy`. If the migration step fails, the Worker is not deployed.
+- `deploy` runs `npm run build`, then `npm run db:migrate:remote`, then `npm run deploy`. `wrangler deploy` uploads `dist/` and stops when it does not exist, so the admin UI is built first. The build comes before the migrations, so a failed build changes nothing. If the migration step fails, the Worker is not deployed.
 - `npm run deploy` runs `wrangler deploy --experimental-provision`. The flag enables the automatic provisioning that resolves the D1 database by name. It is on by default, and it is passed so that a change of the default does not break the resolution; if the flag is removed, the deploy fails as an unknown argument.
 - Runs on `main` are not cancelled by newer pushes, so a migration or a deploy is not stopped halfway. Runs for pull requests are cancelled by newer pushes to the same pull request. Only one `deploy` job runs at a time (concurrency group `deploy-production`).
 - Only the head of `main` is deployed. `latest` reads the head with `git ls-remote`; the repository is public, so no credentials are needed. When the commit of the run is not the head (the earlier run when pull requests are merged one after another, or a re-run of an old run), `latest` leaves a notice and succeeds, and `deploy` is skipped. The run for the head deploys the newer code. When the head cannot be read, `latest` fails.
@@ -46,9 +47,10 @@ The pipeline is the `CI` workflow in `.github/workflows/ci.yml`.
 | Failure | State | What to do |
 |---|---|---|
 | `check` | Nothing changed | Fix the code. |
+| Admin UI build in `deploy` | Nothing changed | Fix the cause. The same build runs in `check` first. |
 | `latest` cannot read the head of `main` | Nothing changed | Re-run the run. A skip because the commit is not the head is not a failure and needs nothing: the run for the head deploys. |
 | Migration (database not found, permissions, SQL error) | Migrations before the failed one are applied. The failed migration is rolled back and not recorded in `d1_migrations` ([wrangler d1 commands](https://developers.cloudflare.com/workers/wrangler/commands/d1/)). The Worker is unchanged. | Fix the failed migration file, or delete it and add the change under a new number, and merge into `main`. Keeping the failed file and adding a new one makes every later deploy fail on the old file first. See [Migrations](database.md#migrations) in database.md. |
-| Deploy | Migrations are applied. The Worker is unchanged. | Re-run the run for the head of `main` (the migration step finds nothing to apply). Re-running an older run deploys nothing: it is skipped by `latest` or fails at the check of the head in `deploy`. |
+| Deploy | Migrations are applied. The Worker and its static assets are unchanged. | Re-run the run for the head of `main` (the migration step finds nothing to apply). Re-running an older run deploys nothing: it is skipped by `latest` or fails at the check of the head in `deploy`. |
 
 In both migration and deploy failures, a new schema can be left with the old Worker. Migrations therefore must not break the Worker deployed at the time ([Migrations](database.md#migrations) in database.md).
 
