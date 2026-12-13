@@ -13,6 +13,8 @@
     "format": "biome format --write",
     "typecheck": "wrangler types --check && tsc && tsc -p admin-ui",
     "test": "vitest run",
+    "test:worker": "vitest run --project worker",
+    "test:admin-ui": "vitest run --project admin-ui",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
     "deploy": "wrangler deploy --experimental-provision"
@@ -29,12 +31,17 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
     "@cloudflare/vitest-plugin": "1.10.3",
+    "@playwright/test": "1.66.0",
+    "@types/node": "24.19.5",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
+    "@vitest/browser-playwright": "5.1.2",
+    "playwright": "1.66.0",
     "typescript": "7.0.2",
     "vite": "8.4.1",
     "vitest": "5.1.2",
+    "vitest-browser-react": "2.3.0",
     "wrangler": "4.171.0"
   }
 }
