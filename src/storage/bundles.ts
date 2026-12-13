@@ -88,12 +88,15 @@ export interface FileEntry {
 
 export type PutVersionFileResult =
   | { ok: true; file: FileEntry }
-  | { ok: false; reason: "file-exists"; file: FileEntry };
+  | { ok: false; reason: "file-exists"; file: FileEntry }
+  /** The version has no marker; nothing was written. */
+  | { ok: false; reason: "no-marker" }
+  /** The key existed but was deleted before its size was read; nothing was written. */
+  | { ok: false; reason: "gone" };
 
 /**
- * Writes one file of a version create-only. Throws Error when the version has
- * no marker. Does not look at the database: the caller checks that the number
- * is a pending version first.
+ * Writes one file of a version create-only. Does not look at the database:
+ * the caller checks that the number is a pending version first.
  */
 export async function putVersionFile(
   bucket: R2Bucket,
@@ -117,7 +120,7 @@ export async function putVersionFile(
 
   const markerKey = versionMarkerKey(artifactId, version);
   if ((await bucket.head(markerKey)) === null) {
-    throw new Error(`${markerKey} has no version marker`);
+    return { ok: false, reason: "no-marker" };
   }
 
   const key = `${versionPrefix(artifactId, version)}${path}`;
@@ -130,7 +133,7 @@ export async function putVersionFile(
   }
   const existing = await bucket.head(key);
   if (existing === null) {
-    throw new Error(`${key} was refused as existing but no longer exists`);
+    return { ok: false, reason: "gone" };
   }
   return {
     ok: false,
@@ -223,29 +226,67 @@ async function deleteKeys(
   }
 }
 
-/** Deletes every file of a version and keeps its version marker. Safe to call again. */
+/**
+ * Deletes every file of a version and keeps its version marker. Returns the
+ * number of keys deleted. Safe to call again.
+ */
 export async function deleteVersionFiles(
+  bucket: R2Bucket,
+  artifactId: string,
+  version: number,
+): Promise<number> {
+  assertArtifactId(artifactId);
+  assertVersion(version);
+  const objects = await listAll(bucket, versionPrefix(artifactId, version));
+  const keys = objects.map((object) => object.key);
+  await deleteKeys(bucket, keys);
+  return keys.length;
+}
+
+/**
+ * Deletes the given files of a version, in batches of 1,000 keys. Throws
+ * TypeError for a malformed ID or number or an empty path. A path is not
+ * checked against the file path rules, so a key listed from R2 that breaks
+ * them can still be deleted.
+ */
+export async function deleteVersionFilePaths(
+  bucket: R2Bucket,
+  artifactId: string,
+  version: number,
+  paths: readonly string[],
+): Promise<void> {
+  assertArtifactId(artifactId);
+  assertVersion(version);
+  if (paths.some((path) => path === "")) {
+    throw new TypeError("Empty file path");
+  }
+  const prefix = versionPrefix(artifactId, version);
+  await deleteKeys(
+    bucket,
+    paths.map((path) => `${prefix}${path}`),
+  );
+}
+
+/** Deletes the version marker of a version. Throws TypeError for a malformed ID or number. */
+export async function deleteVersionMarker(
   bucket: R2Bucket,
   artifactId: string,
   version: number,
 ): Promise<void> {
   assertArtifactId(artifactId);
   assertVersion(version);
-  const objects = await listAll(bucket, versionPrefix(artifactId, version));
-  await deleteKeys(
-    bucket,
-    objects.map((object) => object.key),
-  );
+  await bucket.delete(versionMarkerKey(artifactId, version));
 }
 
 /**
  * Deletes every object of an artifact, including version markers. Markers are
- * deleted only after every file has been deleted. Safe to call again.
+ * deleted only after every file has been deleted. Returns the number of keys
+ * deleted. Safe to call again.
  */
 export async function deleteArtifactFiles(
   bucket: R2Bucket,
   artifactId: string,
-): Promise<void> {
+): Promise<number> {
   assertArtifactId(artifactId);
   const prefix = `${artifactId}/`;
   const objects = await listAll(bucket, prefix);
@@ -259,4 +300,5 @@ export async function deleteArtifactFiles(
   // version cannot take the number and add files next to them.
   await deleteKeys(bucket, files);
   await deleteKeys(bucket, markers);
+  return objects.length;
 }

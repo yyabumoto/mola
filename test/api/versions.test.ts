@@ -12,7 +12,6 @@ import {
   insertPendingFileRows,
   insertPendingRow,
   randomArtifactId,
-  trashArtifact,
 } from "../helpers";
 import {
   createSessionCookie,
@@ -208,10 +207,7 @@ describe("start a version", () => {
     expect(response.status).toBe(201);
   });
 
-  it("answers 409 for an artifact in the trash and 404 for a missing or malformed ID", async () => {
-    const id = await newArtifact();
-    await trashArtifact(id);
-    await expectError(await start(id), 409, "artifact_trashed");
+  it("answers 404 for a missing or malformed ID", async () => {
     await expectError(await start(randomArtifactId()), 404, "not_found");
     await expectError(await start("not-an-id"), 404, "not_found");
   });
@@ -393,17 +389,6 @@ describe("upload a file", () => {
     );
   });
 
-  it("answers 409 for an artifact in the trash", async () => {
-    const id = await newArtifact();
-    const number = await started(id);
-    await trashArtifact(id);
-    await expectError(
-      await upload(id, number, "index.html", "x"),
-      409,
-      "artifact_trashed",
-    );
-  });
-
   it("answers a Content-Length over the limit per file with 413 file_too_large, without a reservation or an R2 object", async () => {
     const id = await newArtifact();
     const number = await started(id);
@@ -542,14 +527,6 @@ describe("list uploaded files", () => {
     });
   });
 
-  it("lists the files of an artifact in the trash", async () => {
-    const id = await newArtifact();
-    const number = await started(id);
-    await upload(id, number, "index.html", "x");
-    await trashArtifact(id);
-    expect((await list(id, number)).status).toBe(200);
-  });
-
   it("answers 404 for an expired version, a number not pending and a malformed number", async () => {
     const id = await newArtifact();
     await insertPendingRow(id, 9, Date.now() - 2 * DAY, Date.now() - DAY);
@@ -623,15 +600,11 @@ describe("register a version", () => {
     );
   });
 
-  it("answers 404 for an expired version and a number never started, and 409 for an artifact in the trash", async () => {
+  it("answers 404 for an expired version and a number never started", async () => {
     const id = await newArtifact();
     await insertPendingRow(id, 9, Date.now() - 2 * DAY, Date.now() - DAY);
     await expectError(await register(id, { number: 9 }), 404, "not_found");
     await expectError(await register(id, { number: 3 }), 404, "not_found");
-    const number = await started(id);
-    await upload(id, number, "index.html", "<p>1</p>");
-    await trashArtifact(id);
-    await expectError(await register(id, { number }), 409, "artifact_trashed");
   });
 
   it.each([
@@ -721,16 +694,6 @@ describe("update a version note", () => {
       "not_found",
     );
   });
-
-  it("answers 409 for an artifact in the trash", async () => {
-    const { id, number } = await registered();
-    await trashArtifact(id);
-    await expectError(
-      await patchNote(id, number, { note: "x" }),
-      409,
-      "artifact_trashed",
-    );
-  });
 });
 
 describe("methods and paths", () => {
@@ -741,7 +704,8 @@ describe("methods and paths", () => {
     ["POST", `/artifacts/${id}/pending-versions/1/file`, "PUT"],
     ["PUT", `/artifacts/${id}/pending-versions/1/files`, "GET, HEAD"],
     ["GET", `/artifacts/${id}/versions`, "POST"],
-    ["DELETE", `/artifacts/${id}/versions/1`, "PATCH"],
+    ["GET", `/artifacts/${id}/versions/1`, "PATCH, DELETE"],
+    ["POST", `/artifacts/${id}/versions/1`, "PATCH, DELETE"],
   ])("answers %s %s with 405 and Allow: %s", async (method, path, allow) => {
     const response = await request(method, path, headers());
     expect(response.headers.get("Allow")).toBe(allow);

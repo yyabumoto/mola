@@ -35,8 +35,7 @@ In the Read, Write and Session only classes, "Allowed" covers sessions started w
 Passkey only covers these operations:
 
 - Changing visibility, in either direction. Making an artifact public is allowed only from the admin UI signed in with a passkey ([Publishing paths](overview.md#publishing-paths)), and switching visibility is one operation of the admin UI. The class is decided by the method and path alone, so making an artifact private needs a passkey session as well.
-- Moving an artifact to the trash and deleting a version, which [Publishing paths](overview.md#publishing-paths) allows only from the admin UI signed in with a passkey.
-- Restoring an artifact from the trash, which makes a public artifact viewable again, as making it public does.
+- Deleting an artifact and deleting a version, which [Publishing paths](overview.md#publishing-paths) allows only from the admin UI signed in with a passkey.
 
 Session only covers these operations:
 
@@ -108,8 +107,8 @@ Every error response from the registry has this body:
 ```json
 {
   "error": {
-    "code": "artifact_trashed",
-    "message": "The artifact is in the trash."
+    "code": "last_version",
+    "message": "The version is the artifact's only version."
   }
 }
 ```
@@ -126,10 +125,8 @@ Every error response from the registry has this body:
 | 403 | `passkey_required` | The endpoint is Passkey only and the session was started with OIDC. |
 | 404 | `not_found` | The artifact, version, pending version or file does not exist, or the path matches no endpoint. |
 | 405 | `method_not_allowed` | The path exists but not with this method. The `Allow` header lists the methods it accepts. |
-| 409 | `artifact_trashed` | The operation needs an artifact that is not in the trash. |
-| 409 | `artifact_not_trashed` | Restore was requested for an artifact that is not in the trash. |
 | 409 | `no_versions` | The artifact has no registered version, and the operation needs one. |
-| 409 | `last_version` | The version is the artifact's only version not already being deleted, and cannot be deleted. |
+| 409 | `last_version` | The version is the artifact's only registered version, and cannot be deleted. |
 | 409 | `file_exists` | The path is already reserved or stored in the pending version with another size. |
 | 409 | `upload_in_progress` | Registration was requested while a path of the pending version is reserved but not stored, or a path was reserved while registration was in progress. |
 | 409 | `newer_version_exists` | A version with a higher number is registered. |
@@ -150,7 +147,7 @@ A request can also fail before the registry answers, for example when the runtim
 
 ### Pagination
 
-List endpoints return at most `limit` items (default 50, at most 100) and a `nextCursor`. `limit` is a decimal integer without leading zeros; any other value is answered with `400 invalid_request`. When `nextCursor` is not `null`, passing it as `cursor` returns the next page. A cursor is an opaque string, valid only with the `trashed` value of the request that returned it. A cursor that is not in the form the registry issues, or that was returned for the other `trashed` value, is answered with `400 invalid_request`.
+List endpoints return at most `limit` items (default 50, at most 100) and a `nextCursor`. `limit` is a decimal integer without leading zeros; any other value is answered with `400 invalid_request`. When `nextCursor` is not `null`, passing it as `cursor` returns the next page. A cursor is an opaque string. A cursor that is not in the form the registry issues is answered with `400 invalid_request`.
 
 Items with the same time in the sort order are ordered by ID, highest first, so the order has no ties. An item that does not change while the pages are being read appears on exactly one page. An item that changes while the pages are being read can appear on two pages or on none.
 
@@ -166,8 +163,7 @@ Items with the same time in the sort order are ordered by ID, highest first, so 
   "visibility": "private",
   "latestVersion": 3,
   "createdAt": "2026-12-01T10:00:00.000Z",
-  "updatedAt": "2026-12-07T09:15:30.123Z",
-  "trashedAt": null
+  "updatedAt": "2026-12-07T09:15:30.123Z"
 }
 ```
 
@@ -180,7 +176,6 @@ Items with the same time in the sort order are ordered by ID, highest first, so 
 | `latestVersion` | number or null | The highest registered version number. `null` when no version has been registered. |
 | `createdAt` | time | When the artifact was created. |
 | `updatedAt` | time | When the title, description or visibility last changed, or a version was registered or deleted. An update that sets the values the artifact already has does not change it. |
-| `trashedAt` | time or null | When the artifact was moved to the trash. `null` when it is not in the trash. |
 
 ### Version
 
@@ -215,8 +210,7 @@ Items with the same time in the sort order are ordered by ID, highest first, so 
 | `GET /artifacts/<id>` | [Get an artifact](#get-an-artifact) | Read |
 | `PATCH /artifacts/<id>` | [Update an artifact's metadata](#update-an-artifacts-metadata) | Write |
 | `PUT /artifacts/<id>/visibility` | [Change visibility](#change-visibility) | Passkey only |
-| `DELETE /artifacts/<id>` | [Move an artifact to the trash](#move-an-artifact-to-the-trash) | Passkey only |
-| `POST /artifacts/<id>/restore` | [Restore an artifact from the trash](#restore-an-artifact-from-the-trash) | Passkey only |
+| `DELETE /artifacts/<id>` | [Delete an artifact](#delete-an-artifact) | Passkey only |
 | `POST /artifacts/<id>/pending-versions` | [Start a version](#start-a-version) | Write |
 | `PUT /artifacts/<id>/pending-versions/<n>/file?path=<path>` | [Upload a file](#upload-a-file) | Write |
 | `GET /artifacts/<id>/pending-versions/<n>/files` | [List uploaded files](#list-uploaded-files) | Write |
@@ -229,8 +223,6 @@ Items with the same time in the sort order are ordered by ID, highest first, so 
 | `GET /artifacts/<id>/export` | [Export an artifact](#export-an-artifact) | Read |
 | `DELETE /session` | [Sign out](#sign-out) | Session only |
 | `DELETE /sessions` | [Sign out of every session](#sign-out-of-every-session) | Session only |
-
-An artifact in the trash can be read and exported. Of the endpoints that change it, only these accept it: [Restore an artifact from the trash](#restore-an-artifact-from-the-trash), [Change visibility](#change-visibility) to `"private"`, and [Delete a version](#delete-a-version). Every other endpoint that changes an artifact in the trash or its versions is answered with `409 artifact_trashed`.
 
 ### Artifacts
 
@@ -253,10 +245,11 @@ Errors: `400 invalid_request`, `422 invalid_field`.
 
 #### List artifacts
 
-`GET /artifacts?trashed=false&limit=50&cursor=...`
+`GET /artifacts?limit=50&cursor=...`
 
-- `trashed` (optional): `false` (default) lists the artifacts that are not in the trash, newest `updatedAt` first. `true` lists the artifacts in the trash, newest `trashedAt` first.
 - `limit`, `cursor`: see [Pagination](#pagination).
+
+Lists the artifacts, newest `updatedAt` first.
 
 Response: `200 OK`:
 
@@ -278,8 +271,6 @@ Response: `200 OK` with the [Artifact](#artifact) and a `versions` member: every
 { "id": "...", "title": "...", "latestVersion": 3, "...": "...", "versions": [ { "number": 3, "...": "..." }, { "number": 1, "...": "..." } ] }
 ```
 
-Artifacts in the trash are returned as well, with `trashedAt` set.
-
 Errors: `404 not_found`.
 
 #### Update an artifact's metadata
@@ -297,7 +288,7 @@ At least one member is required. Members that are omitted are not changed. An up
 
 Response: `200 OK` with the updated [Artifact](#artifact).
 
-Errors: `400 invalid_request`, `404 not_found`, `409 artifact_trashed`, `422 invalid_field`.
+Errors: `400 invalid_request`, `404 not_found`, `422 invalid_field`.
 
 #### Change visibility
 
@@ -307,34 +298,29 @@ Errors: `400 invalid_request`, `404 not_found`, `409 artifact_trashed`, `422 inv
 { "visibility": "public" }
 ```
 
-- `"public"`: the artifact must have at least one registered version (`409 no_versions` otherwise) and must not be in the trash (`409 artifact_trashed`).
-- `"private"`: the artifact becomes unavailable to viewers when the response is sent, and the cached content of the artifact is purged ([Visibility](overview.md#visibility)). This is allowed for an artifact in the trash as well, so it can be made private before it is restored.
+- `visibility` (required): `"public"` or `"private"`. Any other value is answered with `400 invalid_request`.
 
-Setting the visibility the artifact already has succeeds and changes nothing.
+When the value is `"public"`, the artifact must have at least one registered version (`409 no_versions` otherwise).
+
+When the value is `"private"`, the artifact becomes unavailable to viewers when the response is sent, and the cached content of the artifact is purged ([Visibility](overview.md#visibility)).
+
+Setting the visibility the artifact already has, when the checks above pass, succeeds and changes nothing; `updatedAt` stays as it was.
 
 Response: `200 OK` with the [Artifact](#artifact).
 
-Errors: `400 invalid_request`, `403 session_required`, `403 passkey_required`, `404 not_found`, `409 artifact_trashed`, `409 no_versions`.
+Errors: `400 invalid_request`, `403 session_required`, `403 passkey_required`, `404 not_found`, `409 no_versions`.
 
-#### Move an artifact to the trash
+#### Delete an artifact
 
 `DELETE /artifacts/<id>`
 
-Moves the artifact to the trash ([Deletion](overview.md#deletion)). It becomes unavailable to viewers when the response is sent, even if it is public, and its cached content is purged. Its visibility, metadata and versions are kept, and no versions can be added while it is in the trash. It is permanently deleted after 30 days in the trash.
+No body. Deletes the artifact permanently and immediately ([Deletion](overview.md#deletion)): its metadata, every registered and pending version and every file are removed, and its cached content is purged. From then on, every request for the artifact is answered as for an artifact that does not exist.
 
-Response: `200 OK` with the [Artifact](#artifact), with `trashedAt` set.
+The artifact is removed from the metadata database before its files are removed from storage. If the request fails part way, the artifact is already unavailable to viewers and absent from the API, and some of its files may remain in storage, where nothing serves them. Sending the same request again removes what remains and is answered with `204`. When nothing remains, the request is answered with `404 not_found`.
 
-Errors: `403 session_required`, `403 passkey_required`, `404 not_found`, `409 artifact_trashed` (already in the trash).
+Response: `204 No Content`.
 
-#### Restore an artifact from the trash
-
-`POST /artifacts/<id>/restore`
-
-No body. Takes the artifact out of the trash with the visibility it had, so a public artifact becomes viewable again. An artifact can be restored while it is restorable ([Deletion](overview.md#deletion)); once it is no longer restorable, it is answered as an artifact that does not exist.
-
-Response: `200 OK` with the [Artifact](#artifact), with `trashedAt: null`.
-
-Errors: `403 session_required`, `403 passkey_required`, `404 not_found`, `409 artifact_not_trashed`.
+Errors: `403 session_required`, `403 passkey_required`, `404 not_found`.
 
 ### Adding a version
 
@@ -366,7 +352,7 @@ Response: `201 Created`:
 { "number": 4, "expiresAt": "2026-12-08T09:15:30.123Z" }
 ```
 
-Errors: `404 not_found`, `409 artifact_trashed`.
+Errors: `404 not_found`.
 
 #### Upload a file
 
@@ -398,7 +384,7 @@ The first upload of a path that passes these checks **reserves** the path with i
 
 Response: `201 Created` with the [File entry](#file-entry) when the upload stored the file; `200 OK` with the [File entry](#file-entry) when the file had already been stored.
 
-Errors: the table above, `400 invalid_request` (the `path` parameter, or a `Content-Length` that is not a number of bytes or does not match the body), `404 not_found` (artifact or pending version), `409 artifact_trashed`.
+Errors: the table above, `400 invalid_request` (the `path` parameter, or a `Content-Length` that is not a number of bytes or does not match the body), `404 not_found` (artifact or pending version).
 
 #### List uploaded files
 
@@ -419,8 +405,6 @@ Response: `200 OK`:
 
 Both lists are in ascending order of the UTF-8 bytes of their paths. A path in `unfinished` may have an upload still running.
 
-The files of a pending version of an artifact in the trash are listed as well, as the artifact can be read.
-
 Errors: `404 not_found`.
 
 #### Issue a preview URL
@@ -435,7 +419,7 @@ Response: `200 OK`:
 { "url": "https://...", "expiresAt": "2026-12-07T09:25:30.123Z" }
 ```
 
-Errors: `403 session_required`, `404 not_found`, `409 artifact_trashed`.
+Errors: `403 session_required`, `404 not_found`.
 
 #### Register a version
 
@@ -472,11 +456,11 @@ Only the first 1 MiB (1,048,576 bytes) of `index.html` is read for the title. A 
 
 When a check fails, the pending version stays as it is. After `upload_in_progress`, the client finishes its uploads, sending again those that failed, and registers again. After `missing_index_html`, it uploads `index.html` and registers again.
 
-Registration is idempotent. If `number` is already a registered version of the artifact (an earlier request registered it and its response was lost), nothing changes and the request is answered with `200` and that [Version](#version), before any other check. The body is not compared: the response shows the version as it was registered, and a different note is set with [Update a version note](#update-a-version-note). If the version has been deleted since, or its deletion has started, the number is answered with `404 not_found`, like any number that is neither pending nor registered.
+Registration is idempotent. If `number` is already a registered version of the artifact (an earlier request registered it and its response was lost), nothing changes and the request is answered with `200` and that [Version](#version), before any other check. The body is not compared: the response shows the version as it was registered, and a different note is set with [Update a version note](#update-a-version-note). If the version has been deleted since, the number is answered with `404 not_found`, like any number that is neither pending nor registered.
 
 Response: `201 Created` with the [Version](#version) when the request registered it; `200 OK` with the [Version](#version) when it was already registered.
 
-Errors: the table above, `400 invalid_request`, `404 not_found` (artifact, or no pending or registered version with this number), `409 artifact_trashed`, `422 invalid_field`.
+Errors: the table above, `400 invalid_request`, `404 not_found` (artifact, or no pending or registered version with this number), `422 invalid_field`.
 
 ### Versions
 
@@ -494,19 +478,17 @@ A version's files never change; only its note can.
 
 Response: `200 OK` with the updated [Version](#version).
 
-Errors: `400 invalid_request`, `404 not_found`, `409 artifact_trashed`, `422 invalid_field`.
+Errors: `400 invalid_request`, `404 not_found`, `422 invalid_field`.
 
 #### Delete a version
 
 `DELETE /artifacts/<id>/versions/<n>`
 
-Deletes the version permanently and immediately ([Deletion](overview.md#deletion)): its files and note are removed, its cached content is purged, and its number is never used again. If it was the latest version, the version with the next highest number becomes the latest.
+Deletes the version permanently and immediately ([Deletion](overview.md#deletion)): its files and note are removed, its cached content is purged, and its number is never used again. If it was the latest version, the version with the next highest number becomes the latest. The artifact's `updatedAt` changes.
 
-A version can be deleted while the artifact is in the trash, so a leaked secret can be removed without restoring the artifact.
+The artifact's only registered version cannot be deleted (`409 last_version`); delete the artifact instead. Pending versions do not count. This holds when deletions are sent at the same time: they never leave an artifact with no registered version, and a version refused with `last_version` keeps all its files.
 
-The artifact's only remaining version cannot be deleted (`409 last_version`); move the artifact to the trash instead. This holds when deletions are sent at the same time: they never leave an artifact with no version, and a version refused with `last_version` keeps all its files.
-
-Deletion starts when the request passes the `last_version` check. From then on, even if the request fails, the version is unavailable to viewers, is not in the artifact's `versions` or its export, is not its `latestVersion`, and every other request for it is answered with `404 not_found`. If the request fails part way, some of the version's files may remain in storage, where nothing serves them. The registry then finishes the deletion by itself within 24 hours, even if the request is never sent again; sending the same request again finishes it at once and is answered with `204`. After the deletion has finished, the request is answered with `404 not_found`.
+The version is removed from the metadata database before its files are removed from storage. If the request fails part way, the version is already unavailable to viewers, absent from the artifact's `versions` and its export, not its `latestVersion`, and every other request for it is answered with `404 not_found`; some of its files may remain in storage, where nothing serves them. Sending the same request again removes what remains and is answered with `204`. When nothing remains, the request is answered with `404 not_found`, as is a request for a pending version or a number never used.
 
 Response: `204 No Content`.
 
@@ -549,7 +531,7 @@ Errors: `400 invalid_request` (the `path` parameter), `404 not_found` (artifact,
 
 `GET /artifacts/<id>/export`
 
-Returns the artifact's metadata, all its registered versions and the files of each version. The client downloads each file with [Download a file](#download-a-file) and builds the export zip ([Backup and export](overview.md#backup-and-export)). Artifacts in the trash can be exported.
+Returns the artifact's metadata, all its registered versions and the files of each version. The client downloads each file with [Download a file](#download-a-file) and builds the export zip ([Backup and export](overview.md#backup-and-export)).
 
 Response: `200 OK`:
 
@@ -562,8 +544,7 @@ Response: `200 OK`:
     "description": null,
     "visibility": "private",
     "createdAt": "2026-12-01T10:00:00.000Z",
-    "updatedAt": "2026-12-07T09:15:30.123Z",
-    "trashedAt": null
+    "updatedAt": "2026-12-07T09:15:30.123Z"
   },
   "versions": [
     {
@@ -625,11 +606,10 @@ Errors: `401 unauthenticated`, `403 cross_origin_request`.
 |---|---|
 | Each endpoint has one access class, and Session only and Passkey only endpoints refuse tokens whatever their permissions. | API tokens can be added without changing paths or methods: only the check of the class is added. Operations that only the admin UI may perform stay unavailable to tokens even if a token is given broad permissions by mistake. |
 | Visibility has its own endpoint, not a member of `PATCH /artifacts/<id>`. | Changing visibility is Passkey only while metadata edits are Write. A separate endpoint keeps the class of a request decided by its method and path alone, not by which members its body contains. |
-| Changing visibility is Passkey only in both directions. | Switching visibility is an operation of the admin UI, together with deleting and restoring. One class for the endpoint keeps the order of the checks in [Authentication and request checks](#authentication-and-request-checks) valid: the class is decided before the body is read. |
-| Restoring from the trash is Passkey only. | Restoring a public artifact makes it viewable again, which has the effect of making it public. |
+| Changing visibility is Passkey only in both directions. | Switching visibility is an operation of the admin UI, together with deleting. One class for the endpoint keeps the order of the checks in [Authentication and request checks](#authentication-and-request-checks) valid: the class is decided before the body is read. |
+| The Passkey only class is checked by one middleware, `passkeyOnly` in `src/api/access.ts`, attached to each Passkey only route before its handler. It runs after authentication and the origin check, and before the handler reads the path, query or body. When API tokens are accepted, the same middleware answers token requests with `403 session_required`. | The order of the checks in [Authentication and request checks](#authentication-and-request-checks) then follows from how the route is defined, not from each handler remembering to call a check first. Every Passkey only endpoint uses the same check, and the class is not kept in a second table of methods and paths beside the routes. A route defined without the middleware accepts sessions started with OIDC, so every Passkey only endpoint has a test that a session started with OIDC is answered with `403 passkey_required`. |
 | Making public and deleting need a session started with a passkey; other admin UI operations accept a session started with OIDC. | [Publishing paths](overview.md#publishing-paths) allows making an artifact public and deleting only from the admin UI signed in with a passkey. A session started with OIDC is needed to register a passkey and to sign out after the first sign-in and after recovery, so limiting every Session only operation to passkey sessions would make those steps impossible. |
 | Signing out is `DELETE /session` and `DELETE /sessions`. | The API names resources and uses HTTP methods on them, as in `DELETE /artifacts/<id>`. Sending one instead of the other by mistake costs at most a new sign-in, because signing out of every session also ends the current one. |
-| Making private and deleting versions are allowed for an artifact in the trash. | Deleting a version is meant for removing leaked secrets ([Deletion](overview.md#deletion)), which must not wait for the artifact to be restored. Making it private first lets a public artifact be restored without becoming viewable. Everything that adds to or changes the content of an artifact in the trash is refused, so storing never overlaps its permanent deletion ([Deleting](storage.md#deleting)). |
 | Making an artifact public needs a registered version. | A public artifact without any version would have nothing to show. |
 | A version is added as a pending version, one request per file, then registered. | The preview shows the pending version from the registry ([Guarantees the implementation must keep](platform.md#guarantees-the-implementation-must-keep)), so the files must be stored before registration. One file per request keeps every request at most 10 MB, lets the registry pass the body to storage without parsing a multipart body, and keeps the work of each request small and independent of the number of files ([Workers Free limits](platform.md#workers-free-limits)). The same three steps serve single HTML files and bundles. |
 | File paths are passed in the query parameter `path`, not in the URL path. | URL parsers remove `.` and `..` segments, including `%2e` forms, before a request is sent. A path in the URL path would be stored under another path, or the request would reach another endpoint, before the registry could apply the [file path](overview.md#file-paths) rules. A query value is not normalised, so the registry applies every rule itself, with the same result for every client. |
@@ -637,9 +617,10 @@ Errors: `401 unauthenticated`, `403 cross_origin_request`.
 | Uploads and registration are idempotent: sending the same request again succeeds when an earlier attempt already did the work. | The most common failure is a request that succeeded but whose response was lost, and HTTP clients may send a PUT again on their own because PUT is idempotent (RFC 9110). An error for that case would show a successful upload or registration as a failure. Uploads are matched by path and size only: comparing contents would need a hash from every client, and sending different bytes under the same path within one pending version is a client error that a new version corrects. A registration sent again returns the registered version without comparing the note, because the version, not the request, is what the client needs to know about. |
 | A failed upload is finished by sending the same upload again. | An interrupted upload is resumed file by file, without starting a new version. A pending version gets a number under which nothing has ever been stored ([Start a version](#start-a-version)), so only uploads of the same path to the same pending version can store a file under its key. A stored file is never overwritten ([Storage layout](overview.md#storage-layout)), so whichever attempt stores the file, it is a body the client sent for that path. |
 | A number already used in storage is skipped when a version is started. | Storage records every number that has been used, independently of the metadata database ([Writing a version](storage.md#writing-a-version)). After the database is restored to an earlier time, it can offer a number whose files remain in storage ([Point-in-time recovery and object storage](platform.md#point-in-time-recovery-and-object-storage)); skipping it keeps those files out of the new version and keeps numbers from being reused ([Versioning](overview.md#versioning)). |
-| Deleting a version hides it before any file is removed, and a deletion that fails is finished by the registry. | The version stops being shown even if the deletion fails part way, and a version whose files are partly removed is never shown. A version being deleted appears nowhere in the API, so the administrator could not find it to send the request again; the registry finishes the deletion itself, which is the purpose of deleting a version ([Deletion](overview.md#deletion)). The `last_version` check is made when the deletion starts, so a version refused with `last_version` has lost no files. |
+| Deleting an artifact is permanent and immediate, with no trash. | With one administrator, a deletion is confirmed in the admin UI before it is sent. Keeping deleted artifacts for a period would need restore endpoints, a list of the trash, rules for operations on an artifact in the trash and a scheduled job to delete them, and would keep content the administrator meant to remove. |
+| Deleting an artifact or a version removes its rows from the metadata database before its files, and a deletion that fails is finished by sending it again. | The artifact or version stops being shown even if the deletion fails part way, and a version whose files are partly removed is never shown, without a state for a deletion in progress or a scheduled job. Every request after the rows are removed answers the artifact or version as absent, so the request sent again is the only one that can still find what remains; it removes the files that remain under the number or ID that no longer has a row. The `last_version` check is made in the same transaction as the removal of the row, so a version refused with `last_version` has lost no files. |
 | Uploaded files cannot be replaced or removed from a pending version. | Files are never overwritten ([Storage layout](overview.md#storage-layout)). Starting a new version costs only a gap in the numbers. |
-| A pending version can be registered for 24 hours. | Storing a version must finish long before an artifact in the trash is permanently deleted ([Deleting](storage.md#deleting)). 24 hours is enough for an upload and a review in the preview. |
+| A pending version can be registered for 24 hours. | An abandoned pending version stops accepting files and registration after a known time. 24 hours is enough for an upload and a review in the preview. |
 | Registering an older pending version after a newer one has been registered is refused. | "A new version becomes the latest version immediately" ([Versioning](overview.md#versioning)) holds only if the version registered last has the highest number. |
 | The title is taken from `index.html` when the first version is registered, not when the artifact is created. | The artifact is created before any file is uploaded, so the HTML is not available when it is created. Taking it on the registry keeps the default the same for the admin UI, API tokens and the MCP server. Until then the title is `Untitled` rather than missing, so the API's `title` is always a string and the database column stays `NOT NULL`. |
 | The title is looked for only in the first 1 MiB of `index.html`. | Reading a 10 MB file to its end can take more than the CPU time of one request on Workers Free ([Workers Free limits](platform.md#workers-free-limits)); a request stopped for that would make every registration of the artifact's first version fail until a title is set. The `<title>` of a page is normally near its start, so the limit rarely changes the result, and when it does the title stays `Untitled` and can be set. |

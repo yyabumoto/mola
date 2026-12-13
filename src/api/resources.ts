@@ -15,7 +15,6 @@ export function artifactResource(artifact: Artifact) {
     latestVersion: artifact.latestVersion,
     createdAt: apiTime(artifact.createdAt),
     updatedAt: apiTime(artifact.updatedAt),
-    trashedAt: artifact.trashedAt === null ? null : apiTime(artifact.trashedAt),
   };
 }
 

@@ -4,32 +4,32 @@ import type { Version } from "./versions";
 /** The title of an artifact created without one. */
 export const DEFAULT_TITLE = "Untitled";
 
+export type Visibility = "private" | "public";
+
 export interface Artifact {
   id: string;
   title: string;
   description: string | null;
-  visibility: "private" | "public";
+  visibility: Visibility;
   /** The highest registered version number; null without versions. */
   latestVersion: number | null;
   createdAt: number;
   updatedAt: number;
-  trashedAt: number | null;
 }
 
 interface ArtifactRow {
   id: string;
   title: string;
   description: string | null;
-  visibility: "private" | "public";
+  visibility: Visibility;
   latest_version: number | null;
   created_at: number;
   updated_at: number;
-  trashed_at: number | null;
 }
 
 const SELECT_ARTIFACT = `SELECT a.id, a.title, a.description, a.visibility,
   (SELECT MAX(number) FROM versions WHERE artifact_id = a.id) AS latest_version,
-  a.created_at, a.updated_at, a.trashed_at
+  a.created_at, a.updated_at
 FROM artifacts AS a`;
 
 function toArtifact(row: ArtifactRow): Artifact {
@@ -41,7 +41,6 @@ function toArtifact(row: ArtifactRow): Artifact {
     latestVersion: row.latest_version,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-    trashedAt: row.trashed_at,
   };
 }
 
@@ -78,7 +77,6 @@ export async function createArtifact(
         latestVersion: null,
         createdAt: now,
         updatedAt: now,
-        trashedAt: null,
       };
     }
   }
@@ -88,8 +86,8 @@ export async function createArtifact(
 }
 
 /**
- * A position in a list of artifacts: updated_at (or trashed_at in the trash)
- * and the ID of the last artifact of a page.
+ * A position in a list of artifacts: updated_at and the ID of the last
+ * artifact of a page.
  */
 export interface ArtifactPosition {
   time: number;
@@ -97,26 +95,23 @@ export interface ArtifactPosition {
 }
 
 /**
- * Lists the artifacts not in the trash by updated_at, or those in the trash
- * by trashed_at, newest first and then by ID, highest first. Returns the
- * position to read the next page from, or null on the last page.
+ * Lists the artifacts by updated_at, newest first and then by ID, highest
+ * first. Returns the position to read the next page from, or null on the last
+ * page.
  */
 export async function listArtifacts(
   db: D1Database,
-  options: { trashed: boolean; limit: number; after: ArtifactPosition | null },
+  options: { limit: number; after: ArtifactPosition | null },
 ): Promise<{ artifacts: Artifact[]; next: ArtifactPosition | null }> {
-  const time = options.trashed ? "a.trashed_at" : "a.updated_at";
-  const conditions = [
-    options.trashed ? "a.trashed_at IS NOT NULL" : "a.trashed_at IS NULL",
-  ];
-  if (options.after !== null) {
-    conditions.push(`(${time} < ?2 OR (${time} = ?2 AND a.id < ?3))`);
-  }
+  const where =
+    options.after === null
+      ? ""
+      : "WHERE a.updated_at < ?2 OR (a.updated_at = ?2 AND a.id < ?3)";
   // One row more than the page tells whether there is a next page.
   const statement = db.prepare(
     `${SELECT_ARTIFACT}
-     WHERE ${conditions.join(" AND ")}
-     ORDER BY ${time} DESC, a.id DESC
+     ${where}
+     ORDER BY a.updated_at DESC, a.id DESC
      LIMIT ?1`,
   );
   const bound =
@@ -131,10 +126,7 @@ export async function listArtifacts(
   const last = artifacts[artifacts.length - 1];
   return {
     artifacts,
-    next: {
-      time: (options.trashed ? last.trashedAt : last.updatedAt) as number,
-      id: last.id,
-    },
+    next: { time: last.updatedAt, id: last.id },
   };
 }
 
@@ -179,10 +171,10 @@ export async function getArtifactWithVersions(
 
 export type UpdateArtifactResult =
   | { ok: true; artifact: Artifact }
-  | { ok: false; reason: "not-found" | "artifact-trashed" };
+  | { ok: false; reason: "not-found" };
 
 /**
- * Changes the title and description of an artifact not in the trash.
+ * Changes the title and description of an artifact.
  * Members that are omitted are not changed, and updated_at is set to now only
  * when a value changes.
  */
@@ -214,7 +206,7 @@ export async function updateArtifact(
         `UPDATE artifacts
          SET ${assignments.join(", ")},
              updated_at = CASE WHEN ${differences.join(" OR ")} THEN ?2 ELSE updated_at END
-         WHERE id = ?1 AND trashed_at IS NULL`,
+         WHERE id = ?1`,
       )
       .bind(...params),
     db.prepare(`${SELECT_ARTIFACT} WHERE a.id = ?1`).bind(id),
@@ -226,27 +218,78 @@ export async function updateArtifact(
   if (row === undefined) {
     return { ok: false, reason: "not-found" };
   }
-  if (row.trashed_at !== null) {
-    return { ok: false, reason: "artifact-trashed" };
-  }
   throw new Error(
     `Updating artifact ${id} changed no row, and no reason was found`,
   );
 }
 
-export type ArtifactState = "active" | "trashed" | "not-found";
+export type SetVisibilityResult =
+  | { ok: true; artifact: Artifact }
+  | { ok: false; reason: "not-found" | "no-versions" };
 
-/** Whether the artifact exists and whether it is in the trash. */
-export async function getArtifactState(
+/**
+ * Sets the visibility of an artifact. Making it public needs a registered
+ * version. updated_at is set to now only when the value changes.
+ */
+export async function setVisibility(
+  db: D1Database,
+  id: string,
+  visibility: Visibility,
+  now: number,
+): Promise<SetVisibilityResult> {
+  const [updated, selected] = await db.batch([
+    db
+      .prepare(
+        `UPDATE artifacts
+         SET visibility = ?2,
+             updated_at = CASE WHEN visibility IS NOT ?2 THEN ?3 ELSE updated_at END
+         WHERE id = ?1
+           AND (?2 = 'private'
+                OR EXISTS (SELECT 1 FROM versions WHERE artifact_id = ?1))`,
+      )
+      .bind(id, visibility, now),
+    db.prepare(`${SELECT_ARTIFACT} WHERE a.id = ?1`).bind(id),
+  ]);
+  const row = selected.results[0] as ArtifactRow | undefined;
+  if (updated.meta.changes === 1 && row !== undefined) {
+    return { ok: true, artifact: toArtifact(row) };
+  }
+  if (row === undefined) {
+    return { ok: false, reason: "not-found" };
+  }
+  if (row.latest_version === null) {
+    return { ok: false, reason: "no-versions" };
+  }
+  throw new Error(
+    `Setting the visibility of artifact ${id} changed no row, and no reason was found`,
+  );
+}
+
+/**
+ * Deletes the artifact row; its versions, pending versions and reservations
+ * go with it through ON DELETE CASCADE. Returns true when a row was deleted.
+ */
+export async function deleteArtifactRow(
   db: D1Database,
   artifactId: string,
-): Promise<ArtifactState> {
-  const row = await db
-    .prepare("SELECT trashed_at FROM artifacts WHERE id = ?1")
+): Promise<boolean> {
+  const result = await db
+    .prepare("DELETE FROM artifacts WHERE id = ?1")
     .bind(artifactId)
-    .first<{ trashed_at: number | null }>();
-  if (row === null) {
-    return "not-found";
-  }
-  return row.trashed_at === null ? "active" : "trashed";
+    .run();
+  // The local D1 counts the rows deleted through the cascade in
+  // meta.changes as well, so only whether it is 0 is checked.
+  return result.meta.changes > 0;
+}
+
+/** Whether the artifact exists. */
+export async function artifactExists(
+  db: D1Database,
+  artifactId: string,
+): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT 1 FROM artifacts WHERE id = ?1")
+    .bind(artifactId)
+    .first();
+  return row !== null;
 }

@@ -7,7 +7,6 @@ import {
   parsePagination,
   parseQuery,
   parseTextField,
-  parseTrashed,
   readJsonObject,
   rejectUnknownMembers,
   versionNumberParam,
@@ -329,31 +328,18 @@ describe("parseQuery", () => {
   });
 });
 
-describe("parseTrashed", () => {
-  it("reads true and false, and defaults to false", () => {
-    expect(parseTrashed(new Map())).toBe(false);
-    expect(parseTrashed(new Map([["trashed", "false"]]))).toBe(false);
-    expect(parseTrashed(new Map([["trashed", "true"]]))).toBe(true);
-  });
-
-  it.each(["yes", "1", "TRUE", ""])("answers 400 for %j", (value) => {
-    const err = thrown(() => parseTrashed(new Map([["trashed", value]])));
-    expect([err.status, err.field]).toEqual([400, "trashed"]);
-  });
-});
-
 describe("parsePagination", () => {
   const position = { time: 1_800_000_000_000, id: "xfhyrmwfppn8yh83svpg" };
 
   it("defaults to 50 items from the start", () => {
-    expect(parsePagination(new Map(), false)).toEqual({
+    expect(parsePagination(new Map())).toEqual({
       limit: 50,
       after: null,
     });
   });
 
   it.each(["1", "100"])("accepts limit=%s", (limit) => {
-    expect(parsePagination(new Map([["limit", limit]]), false).limit).toBe(
+    expect(parsePagination(new Map([["limit", limit]])).limit).toBe(
       Number(limit),
     );
   });
@@ -361,34 +347,10 @@ describe("parsePagination", () => {
   it.each(["0", "101", "abc", "01", "1.5", "", "-1"])(
     "answers 400 for limit=%j",
     (limit) => {
-      const err = thrown(() =>
-        parsePagination(new Map([["limit", limit]]), false),
-      );
+      const err = thrown(() => parsePagination(new Map([["limit", limit]])));
       expect([err.status, err.field]).toEqual([400, "limit"]);
     },
   );
-
-  it("reads back the position of a cursor for the same trashed value", () => {
-    for (const trashed of [false, true]) {
-      const cursor = encodeCursor(trashed, position);
-      expect(cursor).toMatch(/^[A-Za-z0-9_-]+$/);
-      expect(
-        parsePagination(new Map([["cursor", cursor]]), trashed).after,
-      ).toEqual(position);
-    }
-    const zero = { time: 0, id: position.id };
-    expect(
-      parsePagination(new Map([["cursor", encodeCursor(false, zero)]]), false)
-        .after,
-    ).toEqual(zero);
-  });
-
-  function cursorError(cursor: string, trashed = false) {
-    const err = thrown(() =>
-      parsePagination(new Map([["cursor", cursor]]), trashed),
-    );
-    return [err.status, err.code, err.field];
-  }
 
   function base64url(text: string): string {
     return btoa(text)
@@ -397,18 +359,23 @@ describe("parsePagination", () => {
       .replace(/=+$/, "");
   }
 
-  it("answers 400 for a cursor returned for the other trashed value", () => {
-    expect(cursorError(encodeCursor(false, position), true)).toEqual([
-      400,
-      "invalid_request",
-      "cursor",
-    ]);
-    expect(cursorError(encodeCursor(true, position), false)).toEqual([
-      400,
-      "invalid_request",
-      "cursor",
-    ]);
+  it("reads back the position of a cursor", () => {
+    const cursor = encodeCursor(position);
+    expect(cursor).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(cursor).toBe(base64url(`a.${position.time}.${position.id}`));
+    expect(parsePagination(new Map([["cursor", cursor]])).after).toEqual(
+      position,
+    );
+    const zero = { time: 0, id: position.id };
+    expect(
+      parsePagination(new Map([["cursor", encodeCursor(zero)]])).after,
+    ).toEqual(zero);
   });
+
+  function cursorError(cursor: string) {
+    const err = thrown(() => parsePagination(new Map([["cursor", cursor]])));
+    return [err.status, err.code, err.field];
+  }
 
   it.each([
     ["characters outside base64url", "abc+def/"],
@@ -416,6 +383,7 @@ describe("parsePagination", () => {
     ["a length base64 cannot have", "a"],
     ["an empty cursor", ""],
     ["an unknown kind", base64url(`x.1.${position.id}`)],
+    ["the kind t", base64url(`t.1.${position.id}`)],
     ["a time with a leading zero", base64url(`a.01.${position.id}`)],
     ["a negative time", base64url(`a.-1.${position.id}`)],
     ["a time of 2^53", base64url(`a.9007199254740992.${position.id}`)],

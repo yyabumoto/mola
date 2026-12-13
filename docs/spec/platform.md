@@ -12,9 +12,8 @@ The registry runs on Cloudflare. The first three components are those in [Archit
 | Metadata database | D1 |
 | Object storage | R2 |
 | Edge cache | Workers Cache |
-| Scheduled jobs (permanent deletion after 30 days) | Cron Triggers |
 
-- **Plan**: start on Workers Free. Move to Workers Paid (USD 5 per month) when a request or a scheduled run exceeds the Workers Free CPU time limit (10 ms per invocation). Moving to Workers Paid is a plan change and needs no code change.
+- **Plan**: start on Workers Free. Move to Workers Paid (USD 5 per month) when a request exceeds the Workers Free CPU time limit (10 ms per invocation). Moving to Workers Paid is a plan change and needs no code change.
 - **Domain**: for now the registry is served from `<worker-name>.<account-subdomain>.workers.dev`, with no custom domain. Persistent sharing with other people is not planned yet and the registry is not yet in production use, so the cost and work of a custom domain are not needed. A custom domain is acquired before persistent sharing with other people begins (see [Deferred decisions](overview.md#deferred-decisions) in overview.md).
 - **Database schema**: the D1 schema and its migrations are specified in [database.md](database.md).
 - **Deployment**: the Cloudflare resources, the deployment pipeline and the secrets are specified in [deployment.md](deployment.md).
@@ -40,7 +39,6 @@ Costs and limits were checked against this scale:
 | Viewer requests (shell, `/raw/`, API) | 50,000 per month |
 | Egress to viewers | 10 GB per month |
 | Metadata database size | Under 100 MB |
-| Scheduled deletion job | Once a day |
 | Cache purges | About 50 per month |
 
 The cache hit ratio was assumed to be 0%, so every request reaches the runtime.
@@ -51,16 +49,16 @@ Costs exclude tax and domain fees.
 
 | Candidate | Services | Monthly cost | Requirements |
 |---|---|---|---|
-| Cloudflare, Workers Free | Workers, D1, R2, Workers Cache, Cron Triggers | USD 0 | Expected to meet all. Whether every request fits in 10 ms of CPU time is an estimate, not yet measured. |
-| AWS | Lambda function URLs, DynamoDB, S3, CloudFront, EventBridge Scheduler | About USD 0.2 (about USD 0.7 with a Route 53 hosted zone) | Expected to meet all |
+| Cloudflare, Workers Free | Workers, D1, R2, Workers Cache | USD 0 | Expected to meet all. Whether every request fits in 10 ms of CPU time is an estimate, not yet measured. |
+| AWS | Lambda function URLs, DynamoDB, S3, CloudFront | About USD 0.2 (about USD 0.7 with a Route 53 hosted zone) | Expected to meet all |
 | Cloudflare, Workers Paid | Same as Workers Free | USD 5 | Meets all |
-| GCP with Firebase Hosting | Cloud Run, Firestore, Cloud Storage, Firebase Hosting CDN, Cloud Scheduler | About USD 0 | Does not meet on-demand cache purge |
-| GCP with Cloud CDN | Cloud Run, Firestore, Cloud Storage, Cloud CDN behind a global external Application Load Balancer, Cloud Scheduler | USD 18.3 or more | Expected to meet all |
+| GCP with Firebase Hosting | Cloud Run, Firestore, Cloud Storage, Firebase Hosting CDN | About USD 0 | Does not meet on-demand cache purge |
+| GCP with Cloud CDN | Cloud Run, Firestore, Cloud Storage, Cloud CDN behind a global external Application Load Balancer | USD 18.3 or more | Expected to meet all |
 
 Why Cloudflare on Workers Free:
 
 - **Cost**: USD 0 at the assumed scale, with no domain fee while serving from `*.workers.dev`. R2 includes 10 GB-month of storage and charges nothing for egress ([R2 pricing](https://developers.cloudflare.com/r2/pricing/)), so cost grows slowly as storage and viewing grow. Workers Free allows 100,000 requests per day ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/)); static assets are free and unlimited, and D1 stays within its free allowance ([Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/)).
-- **Simplicity**: one Worker serves the viewer pages, `/raw/`, the admin UI and the API, and runs the scheduled job. Checking visibility before the edge cache (see [Guarantees](#guarantees-the-implementation-must-keep)) needs no separate mechanism. D1 Time Travel provides point-in-time recovery with no setup and no extra cost.
+- **Simplicity**: one Worker serves the viewer pages, `/raw/`, the admin UI and the API. Checking visibility before the edge cache (see [Guarantees](#guarantees-the-implementation-must-keep)) needs no separate mechanism. D1 Time Travel provides point-in-time recovery with no setup and no extra cost.
 - **Fit with the Workers Free limits**: zip export (built in the browser) does not run on the Worker's CPU time, and neither do file uploads when they go directly to R2 through presigned URLs, which is done only under the conditions in [storage.md](storage.md#direct-uploads-with-presigned-urls). Otherwise the Worker writes the uploaded files to R2, one file per request ([Adding a version](api.md#adding-a-version)), passing the request body to R2 without reading it into memory; whether that fits in 10 ms of CPU time is not yet measured. The remaining work is expected to fit in 10 ms of CPU time per invocation.
 
 Why not the other candidates:
@@ -93,7 +91,7 @@ These are the [platform requirements](overview.md#platform-requirements) in over
 
 ### Workers Free limits
 
-- CPU time is limited to 10 ms per request and per Cron Trigger run. Time spent waiting on the network or databases does not count. Exceeding the limit returns Error 1102 ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/)).
+- CPU time is limited to 10 ms per request. Time spent waiting on the network or databases does not count. Exceeding the limit returns Error 1102 ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/)).
 - Requests are limited to 100,000 per day. Exceeding the limit returns Error 1027 ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/)). This is well above the assumed scale, but a sudden spike in viewing can stop the registry for the rest of that day.
 - Subrequests are limited per invocation: 50 to external hosts and 1,000 to Cloudflare services such as R2 and D1 (on Workers Paid, 10,000 by default and configurable) ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/), [subrequests limit changelog](https://developers.cloudflare.com/changelog/post/2026-02-11-subrequests-limit/)). Calls through the R2 binding count toward the 1,000; how many each storage operation makes is in [storage.md](storage.md).
 
@@ -105,9 +103,15 @@ D1 Time Travel restores the database in place ([D1 Time Travel](https://develope
 |---|---|
 | Versions registered after T disappear from D1 while their files remain in R2 | [Backup](overview.md#backup-and-export): "data is only lost through explicit deletion" |
 | Version numbers used after T become unused again in D1 | [Versioning](overview.md#versioning): "numbers are never reused" |
-| Changes to private or moves to the trash after T are undone, so the artifact becomes viewable again | [Visibility](overview.md#visibility) |
+| Changes to private after T are undone, so the artifact becomes viewable again | [Visibility](overview.md#visibility) |
+| Artifacts and versions deleted after T come back in D1 without their files in R2 | [Deletion](overview.md#deletion) |
 
-Keeping these requirements after a restore needs a record in R2 that is independent of D1 and is reconciled with D1 after the restore.
+Restoring D1 is therefore a recovery step taken knowing these risks, not a routine operation:
+
+- Writes to the registry are stopped before D1 is restored, and D1 is reconciled with R2 before writes are accepted again. Keeping the requirements above after a restore needs a record in R2 that is independent of D1; the version markers are that record for the version numbers of artifacts that have not been deleted ([Point-in-time recovery](storage.md#point-in-time-recovery) in storage.md).
+- The code that serves requests does not handle a restore running at the same time. It deletes objects in R2 when D1 has no row for them: a deletion request deletes the files that remain under its version or artifact, and an upload or a start that writes after its version or artifact was deleted deletes what it wrote ([Deleting](database.md#deleting) in database.md). After a restore, a deletion request for a version or an artifact that D1 no longer has, for example one registered after T, deletes its files, which the reconciliation could otherwise have used.
+- Versions registered after T can be lost from D1, and artifacts and versions deleted after T come back in D1 without their files, as in the table above.
+- An artifact deleted after T comes back in D1 without its version markers, because deleting an artifact deletes its markers. The numbers it used after T can then be allocated again, which breaks "numbers are never reused" in [Versioning](overview.md#versioning), unless the reconciliation handles such an artifact.
 
 ### The workers.dev subdomain
 
@@ -142,8 +146,8 @@ Why not the other candidates:
 
 Point-in-time recovery (the designs of the backup and restore procedure, the database schema, and the object storage layer):
 
-- Do not delete objects in R2 only because D1 has no matching version. After a D1 restore, that would delete files of registered versions. This includes cleaning up uploads that were never registered.
-- When an artifact is permanently deleted or a version is deleted, also delete the records in R2 that hold its metadata (title, description, version notes and so on). Only markers without content may remain, to keep version numbers from being reused. This follows "permanently deleted" in [Deletion](overview.md#deletion) and the purpose of version deletion (removing leaked secrets). Deleting a version keeps only its version marker, which has no content ([storage.md](storage.md#keys)).
+- The registry deletes objects in R2 when D1 has no row for them, and assumes that D1 is not restored while it runs ([Point-in-time recovery and object storage](#point-in-time-recovery-and-object-storage)). The backup and restore procedure stops writes before restoring D1 and reconciles D1 with R2 before accepting writes again. Version markers stay while their artifact exists, so the reconciliation can find every number used by an artifact that still has its objects in R2. An artifact deleted after the restore point has no markers left, and the risks of that case are in [Point-in-time recovery and object storage](#point-in-time-recovery-and-object-storage).
+- When an artifact is deleted or a version is deleted, also delete the records in R2 that hold its metadata (title, description, version notes and so on). Only markers without content may remain, to keep version numbers from being reused. This follows "Permanent and immediate" in [Deletion](overview.md#deletion) and the purpose of version deletion (removing leaked secrets). Deleting a version keeps only its version marker, which has no content ([storage.md](storage.md#keys)).
 
 Authentication and the workers.dev subdomain:
 

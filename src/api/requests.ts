@@ -295,32 +295,15 @@ export function checkFileSize(size: number): void {
   }
 }
 
-/** The trashed query parameter: "true" or "false", false when absent. */
-export function parseTrashed(query: Map<string, string>): boolean {
-  const value = query.get("trashed");
-  if (value === undefined || value === "false") {
-    return false;
-  }
-  if (value === "true") {
-    return true;
-  }
-  throw new ApiError(
-    400,
-    "invalid_request",
-    "trashed must be true or false.",
-    "trashed",
-  );
-}
-
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
 const LIMIT_PATTERN = /^[1-9][0-9]*$/;
 
 /** The limit and cursor query parameters of a list of artifacts. */
-export function parsePagination(
-  query: Map<string, string>,
-  trashed: boolean,
-): { limit: number; after: ArtifactPosition | null } {
+export function parsePagination(query: Map<string, string>): {
+  limit: number;
+  after: ArtifactPosition | null;
+} {
   const rawLimit = query.get("limit");
   let limit = DEFAULT_LIMIT;
   if (rawLimit !== undefined) {
@@ -335,29 +318,24 @@ export function parsePagination(
     }
   }
   const rawCursor = query.get("cursor");
-  const after =
-    rawCursor === undefined ? null : decodeCursor(rawCursor, trashed);
+  const after = rawCursor === undefined ? null : decodeCursor(rawCursor);
   return { limit, after };
 }
 
-// A cursor is "<kind>.<time>.<id>" in base64url without padding, where the
-// kind is "a" for trashed=false and "t" for trashed=true.
-const CURSOR_PATTERN =
-  /^(a|t)\.(0|[1-9][0-9]{0,15})\.([0-9a-hjkmnp-tv-z]{20})$/;
+// A cursor is "a.<time>.<id>" in base64url without padding. The "a." prefix
+// is kept so that cursors already issued stay valid.
+const CURSOR_PATTERN = /^a\.(0|[1-9][0-9]{0,15})\.([0-9a-hjkmnp-tv-z]{20})$/;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
 
-export function encodeCursor(
-  trashed: boolean,
-  position: ArtifactPosition,
-): string {
-  const text = `${trashed ? "t" : "a"}.${position.time}.${position.id}`;
+export function encodeCursor(position: ArtifactPosition): string {
+  const text = `a.${position.time}.${position.id}`;
   return btoa(text)
     .replaceAll("+", "-")
     .replaceAll("/", "_")
     .replace(/=+$/, "");
 }
 
-function decodeCursor(cursor: string, trashed: boolean): ArtifactPosition {
+function decodeCursor(cursor: string): ArtifactPosition {
   const invalid = new ApiError(
     400,
     "invalid_request",
@@ -374,14 +352,14 @@ function decodeCursor(cursor: string, trashed: boolean): ArtifactPosition {
     throw invalid;
   }
   const match = CURSOR_PATTERN.exec(text);
-  if (match === null || match[1] !== (trashed ? "t" : "a")) {
+  if (match === null) {
     throw invalid;
   }
-  const time = Number(match[2]);
+  const time = Number(match[1]);
   if (!Number.isSafeInteger(time)) {
     throw invalid;
   }
-  return { time, id: match[3] };
+  return { time, id: match[2] };
 }
 
 /**
