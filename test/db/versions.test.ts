@@ -4,6 +4,7 @@ import {
   allocateVersionNumber,
   getRegistrationState,
   registerVersion,
+  updateVersionNote,
 } from "../../src/db/versions";
 import {
   insertArtifact,
@@ -588,5 +589,106 @@ describe("registerVersion with the title of a deleted first version", () => {
       title: "Report",
     });
     expect(await titleOf(id)).toBe("Report");
+  });
+});
+
+describe("updateVersionNote", () => {
+  /** An artifact updated at NOW with version 1 registered at NOW with note "first". */
+  async function artifactWithVersion(): Promise<string> {
+    const id = await artifactWithPending(1);
+    await env.DB.prepare("UPDATE artifacts SET updated_at = ?2 WHERE id = ?1")
+      .bind(id, NOW)
+      .run();
+    await registerVersion(env.DB, id, 1, "first", NOW, EXPECTED);
+    return id;
+  }
+
+  async function versionRow(id: string): Promise<unknown> {
+    return env.DB.prepare(
+      "SELECT note, created_at, updated_at FROM versions WHERE artifact_id = ?1 AND number = 1",
+    )
+      .bind(id)
+      .first();
+  }
+
+  async function artifactUpdatedAt(id: string): Promise<unknown> {
+    return env.DB.prepare("SELECT updated_at FROM artifacts WHERE id = ?1")
+      .bind(id)
+      .first("updated_at");
+  }
+
+  it("changes the note and the version's updated_at, not the artifact's", async () => {
+    const id = await artifactWithVersion();
+    expect(await updateVersionNote(env.DB, id, 1, "second", NOW + 1)).toEqual({
+      ok: true,
+      version: {
+        artifactId: id,
+        number: 1,
+        note: "second",
+        createdAt: NOW,
+        updatedAt: NOW + 1,
+      },
+    });
+    expect(await versionRow(id)).toEqual({
+      note: "second",
+      created_at: NOW,
+      updated_at: NOW + 1,
+    });
+    expect(await artifactUpdatedAt(id)).toBe(NOW);
+  });
+
+  it("keeps updated_at when the note does not change", async () => {
+    const id = await artifactWithVersion();
+    expect(await updateVersionNote(env.DB, id, 1, "first", NOW + 1)).toEqual({
+      ok: true,
+      version: {
+        artifactId: id,
+        number: 1,
+        note: "first",
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+    });
+  });
+
+  it("removes the note with null", async () => {
+    const id = await artifactWithVersion();
+    await updateVersionNote(env.DB, id, 1, null, NOW + 1);
+    expect(await versionRow(id)).toEqual({
+      note: null,
+      created_at: NOW,
+      updated_at: NOW + 1,
+    });
+    await updateVersionNote(env.DB, id, 1, null, NOW + 2);
+    expect(await versionRow(id)).toMatchObject({ updated_at: NOW + 1 });
+  });
+
+  it("returns not-found for a pending number, a number never used and a missing artifact", async () => {
+    const id = await artifactWithPending(1);
+    expect(await updateVersionNote(env.DB, id, 1, "x", NOW)).toEqual({
+      ok: false,
+      reason: "not-found",
+    });
+    expect(await updateVersionNote(env.DB, id, 9, "x", NOW)).toEqual({
+      ok: false,
+      reason: "not-found",
+    });
+    expect(
+      await updateVersionNote(env.DB, randomArtifactId(), 1, "x", NOW),
+    ).toEqual({ ok: false, reason: "not-found" });
+  });
+
+  it("returns artifact-trashed without changing the version of an artifact in the trash", async () => {
+    const id = await artifactWithVersion();
+    await trashArtifact(id);
+    expect(await updateVersionNote(env.DB, id, 1, "second", NOW + 1)).toEqual({
+      ok: false,
+      reason: "artifact-trashed",
+    });
+    expect(await versionRow(id)).toEqual({
+      note: "first",
+      created_at: NOW,
+      updated_at: NOW,
+    });
   });
 });

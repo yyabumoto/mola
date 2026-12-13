@@ -36,6 +36,72 @@ export interface Version {
   updatedAt: number;
 }
 
+export type UpdateVersionNoteResult =
+  | { ok: true; version: Version }
+  | { ok: false; reason: "not-found" | "artifact-trashed" };
+
+/**
+ * Sets the note of a registered version of an artifact not in the trash.
+ * updated_at of the version changes only when the note changes; the
+ * artifact's updated_at does not change.
+ */
+export async function updateVersionNote(
+  db: D1Database,
+  artifactId: string,
+  number: number,
+  note: string | null,
+  now: number,
+): Promise<UpdateVersionNoteResult> {
+  const [updated, selected] = await db.batch([
+    db
+      .prepare(
+        `UPDATE versions
+         SET note = ?3,
+             updated_at = CASE WHEN note IS NOT ?3 THEN ?4 ELSE updated_at END
+         WHERE artifact_id = ?1 AND number = ?2
+           AND EXISTS (SELECT 1 FROM artifacts WHERE id = ?1 AND trashed_at IS NULL)`,
+      )
+      .bind(artifactId, number, note, now),
+    db
+      .prepare(
+        `SELECT a.trashed_at, v.note, v.created_at, v.updated_at
+         FROM artifacts AS a
+         LEFT JOIN versions AS v ON v.artifact_id = a.id AND v.number = ?2
+         WHERE a.id = ?1`,
+      )
+      .bind(artifactId, number),
+  ]);
+  const row = selected.results[0] as
+    | {
+        trashed_at: number | null;
+        note: string | null;
+        created_at: number | null;
+        updated_at: number | null;
+      }
+    | undefined;
+  if (row === undefined || row.created_at === null) {
+    return { ok: false, reason: "not-found" };
+  }
+  if (updated.meta.changes === 0) {
+    if (row.trashed_at !== null) {
+      return { ok: false, reason: "artifact-trashed" };
+    }
+    throw new Error(
+      `Updating the note of version ${number} of ${artifactId} changed no row, and no reason was found`,
+    );
+  }
+  return {
+    ok: true,
+    version: {
+      artifactId,
+      number,
+      note: row.note,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at as number,
+    },
+  };
+}
+
 export interface RegistrationState {
   artifact: { title: string; trashed: boolean; hasVersions: boolean } | null;
   /** The registered version with the number. */

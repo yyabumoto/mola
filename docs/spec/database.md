@@ -171,6 +171,10 @@ The update also sets the title when the caller passes one: only when the artifac
 
 When nothing is inserted, the reason is read afterwards with `getRegistrationState` and classified in this order: the version is already registered; the artifact does not exist or is in the trash; the pending version does not exist or has expired; a reservation is not stored, or the number of reservations differs from the first check (`upload-in-progress`); `index.html` is not stored (`missing-index-html`); a version with a higher number exists.
 
+### Version notes
+
+`updateVersionNote` in `src/db/versions.ts` sets the note of a registered version in one `batch()` of an update and a read. The update applies only while the artifact is not in the trash, and advances the version's `updated_at` only when the note changes. The artifact's `updated_at` is not changed. When the update changes no row, the read tells whether the artifact or the version does not exist, a pending number included, or the artifact is in the trash.
+
 ### Expired pending versions
 
 Rows of expired pending versions are kept. They are treated as nonexistent by the comparison with `expires_at`, and are deleted with their artifact. One row is added per started version, which is small at the [assumed scale](platform.md#assumed-scale).
