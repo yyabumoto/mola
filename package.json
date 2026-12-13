@@ -11,10 +11,11 @@
     "cf-typegen": "wrangler types",
     "lint": "biome check",
     "format": "biome format --write",
-    "typecheck": "wrangler types --check && tsc && tsc -p admin-ui",
+    "typecheck": "wrangler types --check && tsc && tsc -p admin-ui && tsc -p tsconfig.node.json",
     "test": "vitest run",
     "test:worker": "vitest run --project worker",
     "test:admin-ui": "vitest run --project admin-ui",
+    "test:e2e": "playwright test",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
     "deploy": "wrangler deploy --experimental-provision"

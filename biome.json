@@ -5,6 +5,8 @@
       "src/**",
       "test/**",
       "admin-ui/**",
+      "e2e/**",
+      "scripts/**",
       "*.ts",
       "*.json",
       "*.jsonc",
