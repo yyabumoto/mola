@@ -110,6 +110,8 @@ A pending version is a version that has been started and not yet registered ([Ad
 
 A number can receive files and be registered only while it has a row in `pending_versions` whose `expires_at` is later than the current time, and while the artifact is not in the trash. A deleted version, an expired pending version and a number that was allocated but never recorded as pending have no such row, so files are never accepted for them and they are never registered, whatever objects for the number remain in R2.
 
+For an upload, these conditions are checked when the path is reserved. An upload whose reservation succeeded stores its file even if the artifact is moved to the trash or the pending version expires before the upload finishes; an upload that reserves its path after the move or the expiry, including the same upload sent again, is refused. Registration checks the conditions again when it commits, so a version is never registered for an artifact in the trash or after its pending version expired.
+
 The functions are in `src/db/pending-versions.ts` and `src/db/versions.ts`. Each takes the current time as an argument, in Unix milliseconds, and compares it with `expires_at`.
 
 ### Starting
@@ -140,11 +142,26 @@ The functions are in `src/db/pending-version-files.ts`.
 
 `markFileStored` sets `stored_at` of the path's row, keeping the first value when it is already set, and only when the row has the given size. It returns `false` when there is no such row, for example because the version has been registered since and its rows have been deleted.
 
+`uploadVersionFile` in `src/services/versions.ts` uploads a file in this order:
+
+1. `reserveFile` reserves the path. If it does not return `ok`, the upload ends without reading the body.
+2. If the path is already stored, the upload ends without writing to R2.
+3. The body is read. If its length differs from the reserved size, the upload ends; the path stays reserved and not stored.
+4. `putVersionFile` writes the file to R2 create-only ([Writing a version](storage.md#writing-a-version)). An existing object of the reserved size was written by an earlier attempt of the same upload, and the upload goes on; an existing object of another size is a bug and throws `Error`.
+5. `markFileStored` records the path as stored. If the path has no reservation any more, the version has been registered since and the upload is refused as `not-found`.
+
+This order keeps every registered version complete in R2:
+
+- An upload writes to R2 only after it has read its own reservation, with the size it sent, as not stored; when no reservation was recorded, it writes nothing.
+- A reservation is marked as stored only after the object for its key exists in R2, so every key of a registered version has its object when the registration commits.
+- R2 writes are create-only, so an upload that has not finished when the version is registered, before or during its write, never creates an object: its key already exists. An upload that starts afterwards fails to reserve, because the pending version is gone.
+- A path reserved after the first check of registration either is not stored yet or changes the number of reservations, and registration is refused ([Registering](#registering)).
+
 `listPendingFiles` reads the pending version and its rows in one `batch()`, ordered by path. It returns the stored rows and the rows not stored separately, or `not-found` when the pending version does not exist or has expired. It does not look at the trash: a pending version of an artifact in the trash is listed, as reading an artifact in the trash is allowed ([Endpoints](api.md#endpoints)).
 
 ### Registering
 
-Registration first reads everything it checks with `getRegistrationState`, in one `batch()`: the artifact, a registered version with the number, the pending version, the number of reservations in `pending_version_files`, how many of them are not stored, whether `index.html` is stored, and whether a version with a higher number exists. The caller passes the number of reservations it read to `registerVersion`.
+Registration first reads everything it checks with `getRegistrationState`, in one `batch()`: the artifact, a registered version with the number, the pending version, the number of reservations in `pending_version_files`, how many of them are not stored, whether `index.html` is stored, and whether a version with a higher number exists. The caller passes the number of reservations it read to `registerVersion`. `registerPendingVersion` in `src/services/versions.ts` runs the first check, reads `index.html` from R2 for the title only when the artifact is titled `Untitled` and has no registered version ([Register a version](api.md#register-a-version)), and then calls `registerVersion`.
 
 `registerVersion` sends one `batch()` that inserts the `versions` row, advances `artifacts.updated_at` and deletes the `pending_versions` row, which deletes its reservations through the cascade. The insert carries the conditions of registration in its `WHERE` clause: the pending row exists and has not expired, the artifact is not in the trash, no version with a higher number exists, no reservation is not stored, the number of reservations equals the number read by the first check, and `index.html` is stored. The update and the delete apply only when the insert has added the row. The checks and the writes are therefore one transaction, and concurrent registrations of the same number register it once.
 

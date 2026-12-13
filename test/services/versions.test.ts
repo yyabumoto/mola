@@ -1,11 +1,22 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import {
+  createArtifact,
+  DEFAULT_TITLE,
+  getArtifactWithVersions,
+  updateArtifact,
+} from "../../src/db/artifacts";
 import { getPendingVersion } from "../../src/db/pending-versions";
 import { registerVersion } from "../../src/db/versions";
-import { startVersion } from "../../src/services/versions";
+import {
+  registerPendingVersion,
+  startVersion,
+  uploadVersionFile,
+} from "../../src/services/versions";
 import {
   createVersionMarker,
   deleteVersionFiles,
+  listVersionFiles,
   putVersionFile,
 } from "../../src/storage/bundles";
 import {
@@ -226,5 +237,602 @@ describe("startVersion", () => {
     const restarted = await startVersion(env.DB, env.BUCKET, id, NOW + 3);
     expect(restarted.ok && restarted.pending.number).toBe(number + 1);
     expect(await pendingNumbers(id)).toEqual([number + 1]);
+  });
+});
+
+function bytes(text: string): ArrayBuffer {
+  return new TextEncoder().encode(text).buffer as ArrayBuffer;
+}
+
+/** An artifact with a started version, created by insert (title "Test artifact" by default). */
+async function artifactWithStarted(
+  insert: (id: string) => Promise<void> = insertArtifact,
+): Promise<{ id: string; number: number }> {
+  const id = randomArtifactId();
+  await insert(id);
+  const started = await startVersion(env.DB, env.BUCKET, id, NOW);
+  if (!started.ok) {
+    throw new Error("start failed");
+  }
+  return { id, number: started.pending.number };
+}
+
+/** Creates an artifact without a title, as POST /artifacts does. Returns its ID. */
+async function untitledArtifact(): Promise<{ id: string; number: number }> {
+  const artifact = await createArtifact(
+    env.DB,
+    { title: DEFAULT_TITLE, description: null },
+    NOW,
+  );
+  const started = await startVersion(env.DB, env.BUCKET, artifact.id, NOW);
+  if (!started.ok) {
+    throw new Error("start failed");
+  }
+  return { id: artifact.id, number: started.pending.number };
+}
+
+function upload(
+  id: string,
+  number: number,
+  path: string,
+  text: string,
+  {
+    now = NOW,
+    db = env.DB,
+    bucket = env.BUCKET,
+    size = new TextEncoder().encode(text).byteLength,
+  }: { now?: number; db?: D1Database; bucket?: R2Bucket; size?: number } = {},
+) {
+  return uploadVersionFile(
+    db,
+    bucket,
+    id,
+    number,
+    path,
+    size,
+    async () => bytes(text),
+    now,
+  );
+}
+
+async function reservations(id: string): Promise<unknown[]> {
+  const { results } = await env.DB.prepare(
+    "SELECT path, size, stored_at FROM pending_version_files WHERE artifact_id = ?1 ORDER BY path",
+  )
+    .bind(id)
+    .all();
+  return results;
+}
+
+async function stored(
+  id: string,
+  number: number,
+  path: string,
+): Promise<string | null> {
+  const object = await env.BUCKET.get(`${id}/${number}/${path}`);
+  return object === null ? null : object.text();
+}
+
+/** env.BUCKET whose put of a file key (not a version marker) runs before() first. */
+function bucketBeforeFilePut(before: () => Promise<void>): R2Bucket {
+  return wrap(env.BUCKET, {
+    put: (async (
+      key: string,
+      value: Parameters<R2Bucket["put"]>[1],
+      options?: R2PutOptions,
+    ) => {
+      if (key.split("/").length > 2) {
+        await before();
+      }
+      return env.BUCKET.put(key, value, options);
+    }) as R2Bucket["put"],
+  });
+}
+
+/** env.DB that runs before() ahead of the nth call of batch. */
+function dbBeforeBatch(nth: number, before: () => Promise<void>): D1Database {
+  let calls = 0;
+  return wrap(env.DB, {
+    batch: (async (statements: D1PreparedStatement[]) => {
+      calls++;
+      if (calls === nth) {
+        await before();
+      }
+      return env.DB.batch(statements);
+    }) as D1Database["batch"],
+  });
+}
+
+describe("uploadVersionFile", () => {
+  it("stores a new file in R2 and records its reservation as stored", async () => {
+    const { id, number } = await artifactWithStarted();
+    expect(await upload(id, number, "index.html", "<p>1</p>")).toEqual({
+      ok: true,
+      created: true,
+      file: { path: "index.html", size: 8 },
+    });
+    expect(await stored(id, number, "index.html")).toBe("<p>1</p>");
+    const object = await env.BUCKET.head(`${id}/${number}/index.html`);
+    expect(object?.httpMetadata?.contentType).toBe("text/html; charset=utf-8");
+    expect(await reservations(id)).toEqual([
+      { path: "index.html", size: 8, stored_at: NOW },
+    ]);
+  });
+
+  it("answers an upload of a stored file with created false without reading the body or writing to R2", async () => {
+    const { id, number } = await artifactWithStarted();
+    await upload(id, number, "index.html", "<p>1</p>");
+    let puts = 0;
+    const bucket = bucketBeforeFilePut(async () => {
+      puts++;
+    });
+    let reads = 0;
+    const result = await uploadVersionFile(
+      env.DB,
+      bucket,
+      id,
+      number,
+      "index.html",
+      8,
+      async () => {
+        reads++;
+        return bytes("<p>1</p>");
+      },
+      NOW + 1,
+    );
+    expect(result).toEqual({
+      ok: true,
+      created: false,
+      file: { path: "index.html", size: 8 },
+    });
+    expect(puts).toBe(0);
+    expect(reads).toBe(0);
+    expect(await reservations(id)).toEqual([
+      { path: "index.html", size: 8, stored_at: NOW },
+    ]);
+  });
+
+  it("keeps the reservation not stored when recording fails after the put, and stores it when sent again", async () => {
+    const { id, number } = await artifactWithStarted();
+    const db = wrap(env.DB, {
+      prepare: (query: string) => {
+        if (query.startsWith("UPDATE pending_version_files")) {
+          throw new Error("D1 failed");
+        }
+        return env.DB.prepare(query);
+      },
+    });
+    await expect(
+      upload(id, number, "index.html", "<p>1</p>", { db }),
+    ).rejects.toThrow("D1 failed");
+    expect(await reservations(id)).toEqual([
+      { path: "index.html", size: 8, stored_at: null },
+    ]);
+    expect(await stored(id, number, "index.html")).toBe("<p>1</p>");
+    expect(
+      await upload(id, number, "index.html", "<p>1</p>", { now: NOW + 1 }),
+    ).toMatchObject({ ok: true, created: true });
+    expect(await reservations(id)).toEqual([
+      { path: "index.html", size: 8, stored_at: NOW + 1 },
+    ]);
+  });
+
+  it("keeps the reservation not stored when the put fails, and stores it when sent again", async () => {
+    const { id, number } = await artifactWithStarted();
+    const bucket = bucketBeforeFilePut(async () => {
+      throw new Error("R2 failed");
+    });
+    await expect(
+      upload(id, number, "index.html", "<p>1</p>", { bucket }),
+    ).rejects.toThrow("R2 failed");
+    expect(await reservations(id)).toEqual([
+      { path: "index.html", size: 8, stored_at: null },
+    ]);
+    expect(await stored(id, number, "index.html")).toBeNull();
+    expect(await upload(id, number, "index.html", "<p>1</p>")).toMatchObject({
+      ok: true,
+      created: true,
+    });
+    expect(await stored(id, number, "index.html")).toBe("<p>1</p>");
+  });
+
+  it("returns length-mismatch when the body is not as long as the size, keeping the reservation", async () => {
+    const { id, number } = await artifactWithStarted();
+    expect(
+      await upload(id, number, "index.html", "<p>1</p>", { size: 9 }),
+    ).toEqual({ ok: false, reason: "length-mismatch" });
+    expect(await reservations(id)).toEqual([
+      { path: "index.html", size: 9, stored_at: null },
+    ]);
+    expect(await stored(id, number, "index.html")).toBeNull();
+    expect(await upload(id, number, "index.html", "<p>12</p>")).toMatchObject({
+      ok: true,
+      created: true,
+    });
+  });
+
+  it("returns file-exists with the reserved size for another size", async () => {
+    const { id, number } = await artifactWithStarted();
+    await upload(id, number, "index.html", "<p>1</p>");
+    expect(await upload(id, number, "index.html", "<p>22</p>")).toEqual({
+      ok: false,
+      reason: "file-exists",
+      size: 8,
+    });
+    expect(await stored(id, number, "index.html")).toBe("<p>1</p>");
+  });
+
+  it("returns the reason without writing to R2 for a missing artifact, an expired version and an artifact in the trash", async () => {
+    expect(
+      await upload(randomArtifactId(), 1, "index.html", "<p>1</p>"),
+    ).toEqual({ ok: false, reason: "not-found" });
+
+    const expired = await artifactWithStarted();
+    expect(
+      await upload(expired.id, expired.number, "index.html", "<p>1</p>", {
+        now: NOW + DAY,
+      }),
+    ).toEqual({ ok: false, reason: "not-found" });
+    expect(await keysOf(expired.id)).toEqual([
+      `${expired.id}/${expired.number}`,
+    ]);
+
+    const trashed = await artifactWithStarted();
+    await trashArtifact(trashed.id);
+    expect(
+      await upload(trashed.id, trashed.number, "index.html", "<p>1</p>"),
+    ).toEqual({ ok: false, reason: "artifact-trashed" });
+    expect(await keysOf(trashed.id)).toEqual([
+      `${trashed.id}/${trashed.number}`,
+    ]);
+  });
+
+  it("throws without reading the body or writing to R2 when no reservation was recorded", async () => {
+    const { id, number } = await artifactWithStarted();
+    const db = wrap(env.DB, {
+      prepare: (query: string) =>
+        env.DB.prepare(
+          query.startsWith("INSERT INTO pending_version_files")
+            ? `${query} AND 0`
+            : query,
+        ),
+    });
+    let puts = 0;
+    const bucket = bucketBeforeFilePut(async () => {
+      puts++;
+    });
+    let reads = 0;
+    await expect(
+      uploadVersionFile(
+        db,
+        bucket,
+        id,
+        number,
+        "index.html",
+        8,
+        async () => {
+          reads++;
+          return bytes("<p>1</p>");
+        },
+        NOW,
+      ),
+    ).rejects.toThrow(Error);
+    expect(puts).toBe(0);
+    expect(reads).toBe(0);
+    expect(await stored(id, number, "index.html")).toBeNull();
+  });
+
+  it("stores the file of an upload whose path was reserved before the artifact was moved to the trash, and refuses later uploads", async () => {
+    const { id, number } = await artifactWithStarted();
+    const result = await uploadVersionFile(
+      env.DB,
+      env.BUCKET,
+      id,
+      number,
+      "index.html",
+      8,
+      async () => {
+        await trashArtifact(id);
+        return bytes("<p>1</p>");
+      },
+      NOW,
+    );
+    expect(result).toMatchObject({ ok: true, created: true });
+    expect(await stored(id, number, "index.html")).toBe("<p>1</p>");
+
+    expect(await upload(id, number, "index.html", "<p>1</p>")).toEqual({
+      ok: false,
+      reason: "artifact-trashed",
+    });
+    expect(await upload(id, number, "app.js", "1;")).toEqual({
+      ok: false,
+      reason: "artifact-trashed",
+    });
+    expect((await keysOf(id)).toSorted()).toEqual(
+      [`${id}/${number}`, `${id}/${number}/index.html`].toSorted(),
+    );
+  });
+
+  it("stores the body of one of two concurrent uploads of the same path and answers both with 201", async () => {
+    const { id, number } = await artifactWithStarted();
+    let arrived = 0;
+    let bothArrived = () => {};
+    const both = new Promise<void>((resolve) => {
+      bothArrived = resolve;
+    });
+    let aReturned = () => {};
+    const aDone = new Promise<void>((resolve) => {
+      aReturned = resolve;
+    });
+    const arrive = async () => {
+      arrived++;
+      if (arrived === 2) {
+        bothArrived();
+      }
+      await both;
+    };
+    const bucketA = bucketBeforeFilePut(arrive);
+    const bucketB = bucketBeforeFilePut(async () => {
+      await arrive();
+      await aDone;
+    });
+    const [a, b] = await Promise.all([
+      upload(id, number, "index.html", "AAAA", {
+        now: NOW + 1,
+        bucket: bucketA,
+      }).finally(aReturned),
+      upload(id, number, "index.html", "BBBB", {
+        now: NOW + 2,
+        bucket: bucketB,
+      }),
+    ]);
+    expect(a).toEqual({
+      ok: true,
+      created: true,
+      file: { path: "index.html", size: 4 },
+    });
+    expect(b).toEqual(a);
+    expect(await keysOf(id)).toEqual([
+      `${id}/${number}`,
+      `${id}/${number}/index.html`,
+    ]);
+    expect(await stored(id, number, "index.html")).toBe("AAAA");
+    expect(await reservations(id)).toEqual([
+      { path: "index.html", size: 4, stored_at: NOW + 1 },
+    ]);
+  });
+
+  it("returns not-found for an upload whose reservation was deleted by registration before its put, without changing the registered files", async () => {
+    const { id, number } = await artifactWithStarted();
+    const bucket = bucketBeforeFilePut(async () => {
+      expect(
+        await upload(id, number, "index.html", "AAAA", { now: NOW + 1 }),
+      ).toMatchObject({ ok: true, created: true });
+      expect(
+        await registerPendingVersion(
+          env.DB,
+          env.BUCKET,
+          id,
+          number,
+          null,
+          NOW + 2,
+        ),
+      ).toMatchObject({ ok: true, alreadyRegistered: false });
+    });
+    expect(
+      await upload(id, number, "index.html", "BBBB", { now: NOW + 3, bucket }),
+    ).toEqual({ ok: false, reason: "not-found" });
+    expect(await stored(id, number, "index.html")).toBe("AAAA");
+    expect(await listVersionFiles(env.BUCKET, id, number)).toEqual([
+      { path: "index.html", size: 4 },
+    ]);
+  });
+});
+
+describe("registerPendingVersion", () => {
+  it("registers the version as the latest and deletes its reservations", async () => {
+    const { id, number } = await artifactWithStarted();
+    await upload(id, number, "index.html", "<p>1</p>");
+    await upload(id, number, "app.js", "1;");
+    expect(
+      await registerPendingVersion(
+        env.DB,
+        env.BUCKET,
+        id,
+        number,
+        "first",
+        NOW + 1,
+      ),
+    ).toEqual({
+      ok: true,
+      version: {
+        artifactId: id,
+        number,
+        note: "first",
+        createdAt: NOW + 1,
+        updatedAt: NOW + 1,
+      },
+      alreadyRegistered: false,
+    });
+    const found = await getArtifactWithVersions(env.DB, id);
+    expect(found?.artifact.latestVersion).toBe(number);
+    expect(await reservations(id)).toEqual([]);
+  });
+
+  it("returns upload-in-progress while a reservation is not stored, and registers once it is stored", async () => {
+    const { id, number } = await artifactWithStarted();
+    await upload(id, number, "index.html", "<p>1</p>");
+    await upload(id, number, "app.js", "1;", { size: 3 });
+    expect(
+      await registerPendingVersion(
+        env.DB,
+        env.BUCKET,
+        id,
+        number,
+        null,
+        NOW + 1,
+      ),
+    ).toEqual({ ok: false, reason: "upload-in-progress" });
+    await upload(id, number, "app.js", "12;");
+    expect(
+      await registerPendingVersion(
+        env.DB,
+        env.BUCKET,
+        id,
+        number,
+        null,
+        NOW + 2,
+      ),
+    ).toMatchObject({ ok: true, alreadyRegistered: false });
+  });
+
+  it("returns upload-in-progress when a path is reserved and stored after the first check", async () => {
+    const { id, number } = await artifactWithStarted();
+    await upload(id, number, "index.html", "<p>1</p>");
+    // The first batch is the first check; the second is the registration.
+    const db = dbBeforeBatch(2, async () => {
+      await upload(id, number, "late.js", "1;");
+    });
+    expect(
+      await registerPendingVersion(db, env.BUCKET, id, number, null, NOW + 1),
+    ).toEqual({ ok: false, reason: "upload-in-progress" });
+    expect(
+      await registerPendingVersion(
+        env.DB,
+        env.BUCKET,
+        id,
+        number,
+        null,
+        NOW + 2,
+      ),
+    ).toMatchObject({ ok: true, alreadyRegistered: false });
+  });
+
+  it("returns missing-index-html without index.html", async () => {
+    const { id, number } = await artifactWithStarted();
+    await upload(id, number, "page.html", "<p>1</p>");
+    expect(
+      await registerPendingVersion(
+        env.DB,
+        env.BUCKET,
+        id,
+        number,
+        null,
+        NOW + 1,
+      ),
+    ).toEqual({ ok: false, reason: "missing-index-html" });
+  });
+
+  it("gives an Untitled artifact the title of index.html at its first version", async () => {
+    const { id, number } = await untitledArtifact();
+    await upload(id, number, "index.html", "<title> Q3 &amp; Q4 </title>");
+    expect(
+      await registerPendingVersion(
+        env.DB,
+        env.BUCKET,
+        id,
+        number,
+        null,
+        NOW + 1,
+      ),
+    ).toMatchObject({ ok: true });
+    const found = await getArtifactWithVersions(env.DB, id);
+    expect(found?.artifact.title).toBe("Q3 & Q4");
+  });
+
+  it("registers an Untitled artifact whose index.html has no title, keeping Untitled", async () => {
+    const { id, number } = await untitledArtifact();
+    await upload(id, number, "index.html", "<p>1</p>");
+    expect(
+      await registerPendingVersion(
+        env.DB,
+        env.BUCKET,
+        id,
+        number,
+        null,
+        NOW + 1,
+      ),
+    ).toMatchObject({ ok: true, alreadyRegistered: false });
+    const found = await getArtifactWithVersions(env.DB, id);
+    expect(found?.artifact.title).toBe("Untitled");
+  });
+
+  it("keeps a title set after the first check", async () => {
+    const { id, number } = await untitledArtifact();
+    await upload(id, number, "index.html", "<title>From HTML</title>");
+    const db = dbBeforeBatch(2, async () => {
+      await updateArtifact(env.DB, id, { title: "Set by hand" }, NOW + 1);
+    });
+    expect(
+      await registerPendingVersion(db, env.BUCKET, id, number, null, NOW + 2),
+    ).toMatchObject({ ok: true });
+    const found = await getArtifactWithVersions(env.DB, id);
+    expect(found?.artifact.title).toBe("Set by hand");
+  });
+
+  it("does not read index.html from R2 when the title is not replaced", async () => {
+    let gets = 0;
+    const bucket = wrap(env.BUCKET, {
+      get: (async (key: string) => {
+        gets++;
+        return env.BUCKET.get(key);
+      }) as R2Bucket["get"],
+    });
+
+    const titled = await artifactWithStarted();
+    await upload(titled.id, titled.number, "index.html", "<title>T</title>");
+    await registerPendingVersion(
+      env.DB,
+      bucket,
+      titled.id,
+      titled.number,
+      null,
+      NOW + 1,
+    );
+
+    const second = await untitledArtifact();
+    await upload(second.id, second.number, "index.html", "<p>1</p>");
+    await registerPendingVersion(
+      env.DB,
+      env.BUCKET,
+      second.id,
+      second.number,
+      null,
+      NOW + 1,
+    );
+    const next = await startVersion(env.DB, env.BUCKET, second.id, NOW + 2);
+    if (!next.ok) {
+      throw new Error("start failed");
+    }
+    await upload(
+      second.id,
+      next.pending.number,
+      "index.html",
+      "<title>T</title>",
+      {
+        now: NOW + 2,
+      },
+    );
+    await registerPendingVersion(
+      env.DB,
+      bucket,
+      second.id,
+      next.pending.number,
+      null,
+      NOW + 3,
+    );
+
+    expect(gets).toBe(0);
+    const found = await getArtifactWithVersions(env.DB, second.id);
+    expect(found?.artifact.title).toBe("Untitled");
+  });
+
+  it("throws when index.html is recorded as stored but is not in R2", async () => {
+    const { id, number } = await untitledArtifact();
+    await upload(id, number, "index.html", "<p>1</p>");
+    await env.BUCKET.delete(`${id}/${number}/index.html`);
+    await expect(
+      registerPendingVersion(env.DB, env.BUCKET, id, number, null, NOW + 1),
+    ).rejects.toThrow(Error);
   });
 });

@@ -31,7 +31,7 @@ A version is written while it is pending ([Adding a version](api.md#adding-a-ver
 3. It writes the file with `If-None-Match: *` and with `httpMetadata.contentType` set from the path, and returns `{ ok: true, file }` with the path and size.
 4. If the key already exists, `put` returns `null` and nothing is written. It reads the existing object with `head` and returns `{ ok: false, reason: "file-exists", file }` with its size, so the caller can tell an upload sent again from a different file ([Upload a file](api.md#upload-a-file)).
 
-`putVersionFile` does not look at the database. The caller writes a file only for a number that is a pending version ([Pending versions](database.md#pending-versions)), and keeps registration from completing while a write for the version may still be running ([Upload a file](api.md#upload-a-file)). Neither the marker nor the create-only write tells a pending version from a deleted one: both have a marker, and a deleted version's file keys no longer exist.
+`putVersionFile` does not look at the database. The caller writes a file only for a path it has reserved in a pending version, and keeps registration from completing until an object exists for every reserved key, through the record of reservations in `pending_version_files` ([Reserving and storing files](database.md#reserving-and-storing-files)). A write sent again for a path can still be running when the version is registered; it is create-only and the key already exists, so it creates no object. Neither the marker nor the create-only write tells a pending version from a deleted one: both have a marker, and a deleted version's file keys no longer exist.
 
 How this keeps a version from being overwritten:
 
@@ -44,7 +44,7 @@ R2 accepts one write per second to the same key ([R2 limits](https://developers.
 
 When a call fails, the error is thrown without a retry. A file that was not written can be written by sending the same upload again. A marker whose pending version was never recorded stays, and its number becomes a [gap](database.md#gaps). Objects are not deleted only because the database has no matching version ([Notes for follow-up designs](platform.md#notes-for-follow-up-designs)).
 
-Starting a version checks that the artifact is not in the trash before it writes anything to R2, and files are written only for a pending version, which cannot receive files while its artifact is in the trash ([Pending versions](database.md#pending-versions)). The only object written for an artifact in the trash is the marker of a start that passed the check just before the artifact was moved, and it is written before that start request ends. The rules for [deleting](#deleting) depend on this.
+Starting a version checks that the artifact is not in the trash before it writes anything to R2, and an upload checks it when it reserves its path, before it writes the file ([Pending versions](database.md#pending-versions)). The only objects written for an artifact in the trash are the marker of a start that passed its check just before the artifact was moved, and the file of an upload whose path was reserved just before the move. Each is written before its own request ends; the same upload sent again after the move is refused and writes nothing. The rules for [deleting](#deleting) depend on this.
 
 ## Reading
 
@@ -77,7 +77,7 @@ With N objects under the prefix, F of them files and M version markers, the numb
 Rules for callers:
 
 - A version's files are deleted only for a registered version.
-- An artifact is permanently deleted only after it has been in the trash for 30 days, and no version is started or receives files while its artifact is in the trash: starting checks the trash before writing anything to R2 ([Writing a version](#writing-a-version)). A marker of a start that passed the check just before the move is written before that start request ends, and a pending version expires after 24 hours; both are far less than 30 days, so permanent deletion, which lists the artifact's objects when it starts, and writing never overlap for the same artifact.
+- An artifact is permanently deleted only after it has been in the trash for 30 days, and no version is started and no path is reserved while its artifact is in the trash: starting and reserving check the trash before writing anything to R2 ([Writing a version](#writing-a-version)). A marker of a start, or a file of an upload, that passed its check just before the move is written before that request ends, and a pending version expires after 24 hours; both are far less than 30 days, so permanent deletion, which lists the artifact's objects when it starts, and writing never overlap for the same artifact.
 - If deletion and writing overlap despite these rules, files without a version marker can remain: files written after `deleteVersionFiles` listed the version stay, and `deleteArtifactFiles` can delete the marker of a new version while its files remain in R2 after the artifact is gone.
 
 ## Direct uploads with presigned URLs
