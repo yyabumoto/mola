@@ -201,6 +201,10 @@ The admin session and the registry API live on the same domain as the artifact c
 | Artifact | Permanent and immediate. Its metadata, every version and every file are deleted, even if it is public. Cache is purged. |
 | Version | Permanent and immediate (intended for removing leaked secrets). Cache is purged. The number is not reused. Deleting the latest version makes the previous one the latest. Deleting the last remaining version is not allowed; delete the artifact instead. |
 
+- A deleted artifact or version is unavailable from the moment its deletion starts, even if the deletion fails part way.
+- If a deletion fails part way, sending the same deletion again removes what remains.
+- A deleted artifact or version cannot be restored. Restoring the database to an earlier time brings back its record but not its files ([Backup and export](#backup-and-export)).
+
 ## Authentication
 
 - One administrator.
@@ -250,7 +254,7 @@ Operations allowed **only from the admin UI** (signed in with a passkey):
 
 ## Backup and export
 
-- **Backup**: rely on the storage and database services' own features (snapshots, replication, point-in-time recovery). Object storage is never overwritten, so data is only lost through explicit deletion. For the object storage (R2), this is ensured by never overwriting objects rather than by service features. Restoring the database alone does not restore R2, so the restore procedure must reconcile the two; see [platform.md](platform.md#point-in-time-recovery-and-object-storage).
+- **Backup**: rely on the storage and database services' own features (snapshots, replication, point-in-time recovery). Object storage is never overwritten, so data is only lost through explicit deletion. For the object storage (R2), this is ensured by never overwriting objects rather than by service features. Restoring the database alone does not restore R2, so the restore procedure must reconcile the two; see [platform.md](platform.md#point-in-time-recovery-and-object-storage). Restoring the database to an earlier time is a recovery step taken knowing its risks, not a routine operation: what was registered or deleted after that time can be lost from the database or come back without its files, and version numbers used after that time by an artifact deleted since can be used again. Writes to the registry are stopped before the restore, and the database and object storage are reconciled before writes are accepted again.
 - **Export**: per-artifact download from the admin UI as a zip containing all versions and the metadata as JSON. The zip layout matches the storage layout (`<id>/<version>/...`) so it can serve as a migration path. The zip is built in the browser from the API ([Export](api.md#export)).
 - Bulk export of all artifacts is deferred (it can exceed serverless execution limits; implement as an asynchronous job if needed).
 

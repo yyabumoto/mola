@@ -22,6 +22,7 @@ export type ApiErrorCode =
   | "not_found"
   | "method_not_allowed"
   | "no_versions"
+  | "last_version"
   | "file_exists"
   | "upload_in_progress"
   | "newer_version_exists"

@@ -104,8 +104,14 @@ D1 Time Travel restores the database in place ([D1 Time Travel](https://develope
 | Versions registered after T disappear from D1 while their files remain in R2 | [Backup](overview.md#backup-and-export): "data is only lost through explicit deletion" |
 | Version numbers used after T become unused again in D1 | [Versioning](overview.md#versioning): "numbers are never reused" |
 | Changes to private after T are undone, so the artifact becomes viewable again | [Visibility](overview.md#visibility) |
+| Artifacts and versions deleted after T come back in D1 without their files in R2 | [Deletion](overview.md#deletion) |
 
-Keeping these requirements after a restore needs a record in R2 that is independent of D1 and is reconciled with D1 after the restore.
+Restoring D1 is therefore a recovery step taken knowing these risks, not a routine operation:
+
+- Writes to the registry are stopped before D1 is restored, and D1 is reconciled with R2 before writes are accepted again. Keeping the requirements above after a restore needs a record in R2 that is independent of D1; the version markers are that record for the version numbers of artifacts that have not been deleted ([Point-in-time recovery](storage.md#point-in-time-recovery) in storage.md).
+- The code that serves requests does not handle a restore running at the same time. It deletes objects in R2 when D1 has no row for them: a deletion request deletes the files that remain under its version or artifact, and an upload or a start that writes after its version or artifact was deleted deletes what it wrote ([Deleting](database.md#deleting) in database.md). After a restore, a deletion request for a version or an artifact that D1 no longer has, for example one registered after T, deletes its files, which the reconciliation could otherwise have used.
+- Versions registered after T can be lost from D1, and artifacts and versions deleted after T come back in D1 without their files, as in the table above.
+- An artifact deleted after T comes back in D1 without its version markers, because deleting an artifact deletes its markers. The numbers it used after T can then be allocated again, which breaks "numbers are never reused" in [Versioning](overview.md#versioning), unless the reconciliation handles such an artifact.
 
 ### The workers.dev subdomain
 
@@ -140,7 +146,7 @@ Why not the other candidates:
 
 Point-in-time recovery (the designs of the backup and restore procedure, the database schema, and the object storage layer):
 
-- Do not delete objects in R2 only because D1 has no matching version. After a D1 restore, that would delete files of registered versions. This includes cleaning up uploads that were never registered.
+- The registry deletes objects in R2 when D1 has no row for them, and assumes that D1 is not restored while it runs ([Point-in-time recovery and object storage](#point-in-time-recovery-and-object-storage)). The backup and restore procedure stops writes before restoring D1 and reconciles D1 with R2 before accepting writes again. Version markers stay while their artifact exists, so the reconciliation can find every number used by an artifact that still has its objects in R2. An artifact deleted after the restore point has no markers left, and the risks of that case are in [Point-in-time recovery and object storage](#point-in-time-recovery-and-object-storage).
 - When an artifact is deleted or a version is deleted, also delete the records in R2 that hold its metadata (title, description, version notes and so on). Only markers without content may remain, to keep version numbers from being reused. This follows "Permanent and immediate" in [Deletion](overview.md#deletion) and the purpose of version deletion (removing leaked secrets). Deleting a version keeps only its version marker, which has no content ([storage.md](storage.md#keys)).
 
 Authentication and the workers.dev subdomain:

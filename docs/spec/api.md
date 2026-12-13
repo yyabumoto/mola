@@ -126,7 +126,7 @@ Every error response from the registry has this body:
 | 404 | `not_found` | The artifact, version, pending version or file does not exist, or the path matches no endpoint. |
 | 405 | `method_not_allowed` | The path exists but not with this method. The `Allow` header lists the methods it accepts. |
 | 409 | `no_versions` | The artifact has no registered version, and the operation needs one. |
-| 409 | `last_version` | The version is the artifact's only version not already being deleted, and cannot be deleted. |
+| 409 | `last_version` | The version is the artifact's only registered version, and cannot be deleted. |
 | 409 | `file_exists` | The path is already reserved or stored in the pending version with another size. |
 | 409 | `upload_in_progress` | Registration was requested while a path of the pending version is reserved but not stored, or a path was reserved while registration was in progress. |
 | 409 | `newer_version_exists` | A version with a higher number is registered. |
@@ -316,6 +316,8 @@ Errors: `400 invalid_request`, `403 session_required`, `403 passkey_required`, `
 
 No body. Deletes the artifact permanently and immediately ([Deletion](overview.md#deletion)): its metadata, every registered and pending version and every file are removed, and its cached content is purged. From then on, every request for the artifact is answered as for an artifact that does not exist.
 
+The artifact is removed from the metadata database before its files are removed from storage. If the request fails part way, the artifact is already unavailable to viewers and absent from the API, and some of its files may remain in storage, where nothing serves them. Sending the same request again removes what remains and is answered with `204`. When nothing remains, the request is answered with `404 not_found`.
+
 Response: `204 No Content`.
 
 Errors: `403 session_required`, `403 passkey_required`, `404 not_found`.
@@ -454,7 +456,7 @@ Only the first 1 MiB (1,048,576 bytes) of `index.html` is read for the title. A 
 
 When a check fails, the pending version stays as it is. After `upload_in_progress`, the client finishes its uploads, sending again those that failed, and registers again. After `missing_index_html`, it uploads `index.html` and registers again.
 
-Registration is idempotent. If `number` is already a registered version of the artifact (an earlier request registered it and its response was lost), nothing changes and the request is answered with `200` and that [Version](#version), before any other check. The body is not compared: the response shows the version as it was registered, and a different note is set with [Update a version note](#update-a-version-note). If the version has been deleted since, or its deletion has started, the number is answered with `404 not_found`, like any number that is neither pending nor registered.
+Registration is idempotent. If `number` is already a registered version of the artifact (an earlier request registered it and its response was lost), nothing changes and the request is answered with `200` and that [Version](#version), before any other check. The body is not compared: the response shows the version as it was registered, and a different note is set with [Update a version note](#update-a-version-note). If the version has been deleted since, the number is answered with `404 not_found`, like any number that is neither pending nor registered.
 
 Response: `201 Created` with the [Version](#version) when the request registered it; `200 OK` with the [Version](#version) when it was already registered.
 
@@ -482,11 +484,11 @@ Errors: `400 invalid_request`, `404 not_found`, `422 invalid_field`.
 
 `DELETE /artifacts/<id>/versions/<n>`
 
-Deletes the version permanently and immediately ([Deletion](overview.md#deletion)): its files and note are removed, its cached content is purged, and its number is never used again. If it was the latest version, the version with the next highest number becomes the latest.
+Deletes the version permanently and immediately ([Deletion](overview.md#deletion)): its files and note are removed, its cached content is purged, and its number is never used again. If it was the latest version, the version with the next highest number becomes the latest. The artifact's `updatedAt` changes.
 
-The artifact's only remaining version cannot be deleted (`409 last_version`); delete the artifact instead. This holds when deletions are sent at the same time: they never leave an artifact with no version, and a version refused with `last_version` keeps all its files.
+The artifact's only registered version cannot be deleted (`409 last_version`); delete the artifact instead. Pending versions do not count. This holds when deletions are sent at the same time: they never leave an artifact with no registered version, and a version refused with `last_version` keeps all its files.
 
-Deletion starts when the request passes the `last_version` check. From then on, even if the request fails, the version is unavailable to viewers, is not in the artifact's `versions` or its export, is not its `latestVersion`, and every other request for it is answered with `404 not_found`. If the request fails part way, some of the version's files may remain in storage, where nothing serves them. The registry then finishes the deletion by itself within 24 hours, even if the request is never sent again; sending the same request again finishes it at once and is answered with `204`. After the deletion has finished, the request is answered with `404 not_found`.
+The version is removed from the metadata database before its files are removed from storage. If the request fails part way, the version is already unavailable to viewers, absent from the artifact's `versions` and its export, not its `latestVersion`, and every other request for it is answered with `404 not_found`; some of its files may remain in storage, where nothing serves them. Sending the same request again removes what remains and is answered with `204`. When nothing remains, the request is answered with `404 not_found`, as is a request for a pending version or a number never used.
 
 Response: `204 No Content`.
 
@@ -616,7 +618,7 @@ Errors: `401 unauthenticated`, `403 cross_origin_request`.
 | A failed upload is finished by sending the same upload again. | An interrupted upload is resumed file by file, without starting a new version. A pending version gets a number under which nothing has ever been stored ([Start a version](#start-a-version)), so only uploads of the same path to the same pending version can store a file under its key. A stored file is never overwritten ([Storage layout](overview.md#storage-layout)), so whichever attempt stores the file, it is a body the client sent for that path. |
 | A number already used in storage is skipped when a version is started. | Storage records every number that has been used, independently of the metadata database ([Writing a version](storage.md#writing-a-version)). After the database is restored to an earlier time, it can offer a number whose files remain in storage ([Point-in-time recovery and object storage](platform.md#point-in-time-recovery-and-object-storage)); skipping it keeps those files out of the new version and keeps numbers from being reused ([Versioning](overview.md#versioning)). |
 | Deleting an artifact is permanent and immediate, with no trash. | With one administrator, a deletion is confirmed in the admin UI before it is sent. Keeping deleted artifacts for a period would need restore endpoints, a list of the trash, rules for operations on an artifact in the trash and a scheduled job to delete them, and would keep content the administrator meant to remove. |
-| Deleting a version hides it before any file is removed, and a deletion that fails is finished by the registry. | The version stops being shown even if the deletion fails part way, and a version whose files are partly removed is never shown. A version being deleted appears nowhere in the API, so the administrator could not find it to send the request again; the registry finishes the deletion itself, which is the purpose of deleting a version ([Deletion](overview.md#deletion)). The `last_version` check is made when the deletion starts, so a version refused with `last_version` has lost no files. |
+| Deleting an artifact or a version removes its rows from the metadata database before its files, and a deletion that fails is finished by sending it again. | The artifact or version stops being shown even if the deletion fails part way, and a version whose files are partly removed is never shown, without a state for a deletion in progress or a scheduled job. Every request after the rows are removed answers the artifact or version as absent, so the request sent again is the only one that can still find what remains; it removes the files that remain under the number or ID that no longer has a row. The `last_version` check is made in the same transaction as the removal of the row, so a version refused with `last_version` has lost no files. |
 | Uploaded files cannot be replaced or removed from a pending version. | Files are never overwritten ([Storage layout](overview.md#storage-layout)). Starting a new version costs only a gap in the numbers. |
 | A pending version can be registered for 24 hours. | An abandoned pending version stops accepting files and registration after a known time. 24 hours is enough for an upload and a review in the preview. |
 | Registering an older pending version after a newer one has been registered is refused. | "A new version becomes the latest version immediately" ([Versioning](overview.md#versioning)) holds only if the version registered last has the highest number. |

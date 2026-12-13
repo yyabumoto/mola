@@ -154,6 +154,7 @@ describe("authentication", () => {
     ["GET", "/artifacts/not-an-id"],
     ["PATCH", "/artifacts/not-an-id"],
     ["DELETE", `/artifacts/${existing}`],
+    ["DELETE", `/artifacts/${existing}/versions/1`],
     ["PUT", "/artifacts"],
     ["PUT", `/artifacts/${existing}/visibility`],
   ];
@@ -956,10 +957,10 @@ describe("query parameters not defined for the endpoint", () => {
 
 describe("methods and paths", () => {
   it.each([
-    ["DELETE", `/artifacts/${randomArtifactId()}`, "GET, HEAD, PATCH"],
-    ["DELETE", "/artifacts/not-an-id", "GET, HEAD, PATCH"],
-    ["POST", `/artifacts/${randomArtifactId()}`, "GET, HEAD, PATCH"],
-    ["OPTIONS", `/artifacts/${randomArtifactId()}`, "GET, HEAD, PATCH"],
+    ["PUT", `/artifacts/${randomArtifactId()}`, "GET, HEAD, PATCH, DELETE"],
+    ["PUT", "/artifacts/not-an-id", "GET, HEAD, PATCH, DELETE"],
+    ["POST", `/artifacts/${randomArtifactId()}`, "GET, HEAD, PATCH, DELETE"],
+    ["OPTIONS", `/artifacts/${randomArtifactId()}`, "GET, HEAD, PATCH, DELETE"],
     ["PUT", "/artifacts", "GET, HEAD, POST"],
     ["DELETE", "/artifacts", "GET, HEAD, POST"],
     ["GET", `/artifacts/${randomArtifactId()}/visibility`, "PUT"],

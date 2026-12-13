@@ -11,6 +11,7 @@ import {
 import { listPendingFiles } from "../db/pending-version-files";
 import { updateVersionNote } from "../db/versions";
 import { MAX_VERSION_BYTES, MAX_VERSION_FILES } from "../limits";
+import { deleteArtifact, deleteVersion } from "../services/deletion";
 import {
   registerPendingVersion,
   startVersion,
@@ -109,7 +110,18 @@ artifacts.patch("/:id", async (c) => {
   return c.json(artifactResource(result.artifact));
 });
 
-artifacts.all("/:id", methodNotAllowed(["GET", "HEAD", "PATCH"]));
+artifacts.delete("/:id", passkeyOnly, async (c) => {
+  const id = artifactIdParam(c);
+  parseQuery(c, []);
+  // The endpoint has no body, so neither the body nor Content-Type is read.
+  const result = await deleteArtifact(c.env.DB, c.env.BUCKET, id);
+  if (!result.ok) {
+    throw refusal(result.reason);
+  }
+  return c.body(null, 204);
+});
+
+artifacts.all("/:id", methodNotAllowed(["GET", "HEAD", "PATCH", "DELETE"]));
 
 type Refusal =
   | "not-found"
@@ -120,7 +132,8 @@ type Refusal =
   | "upload-in-progress"
   | "missing-index-html"
   | "newer-version-exists"
-  | "no-versions";
+  | "no-versions"
+  | "last-version";
 
 /** The error for a reason returned by src/db or src/services. */
 function refusal(reason: Refusal): ApiError {
@@ -178,6 +191,12 @@ function refusal(reason: Refusal): ApiError {
         409,
         "no_versions",
         "The artifact has no registered version.",
+      );
+    case "last-version":
+      return new ApiError(
+        409,
+        "last_version",
+        "The version is the artifact's only version.",
       );
   }
 }
@@ -338,6 +357,23 @@ artifacts.patch("/:id/versions/:n", async (c) => {
   return c.json(versionResource(result.version));
 });
 
-artifacts.all("/:id/versions/:n", methodNotAllowed(["PATCH"]));
+artifacts.delete("/:id/versions/:n", passkeyOnly, async (c) => {
+  const id = artifactIdParam(c);
+  const number = versionNumberParam(c, "n");
+  parseQuery(c, []);
+  const result = await deleteVersion(
+    c.env.DB,
+    c.env.BUCKET,
+    id,
+    number,
+    Date.now(),
+  );
+  if (!result.ok) {
+    throw refusal(result.reason);
+  }
+  return c.body(null, 204);
+});
+
+artifacts.all("/:id/versions/:n", methodNotAllowed(["PATCH", "DELETE"]));
 
 export default artifacts;

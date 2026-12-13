@@ -36,13 +36,13 @@ A version is written while it is pending ([Adding a version](api.md#adding-a-ver
 How this keeps a version from being overwritten:
 
 - R2 evaluates conditional headers atomically against the committed state of the bucket; of concurrent create-only writes to an absent key, at most one succeeds ([Consistency model](https://developers.cloudflare.com/r2/reference/consistency/), [Conditional operations](https://developers.cloudflare.com/r2/api/s3/conditional-operations/)). Only one start takes a version number in storage, and no file is ever replaced.
-- The marker stays when the version's files are deleted, so a number is never started twice in storage: not after registration, not after the version is deleted, and not after the database is restored to a time before the number was allocated.
+- The marker stays when the version's files are deleted, so a number is never started twice in storage: not after registration, not after the version is deleted, and not after the database is restored to a time before the number was allocated, as long as the artifact has not been deleted ([Point-in-time recovery and object storage](platform.md#point-in-time-recovery-and-object-storage)).
 
 R2 accepts one write per second to the same key ([R2 limits](https://developers.cloudflare.com/r2/platform/limits/)). Concurrent writes to the same key can therefore fail with an error instead of returning `null` or `file-exists`; in either case nothing is overwritten.
 
 `createVersionMarker` makes one R2 call. `putVersionFile` makes two, and three when the file already exists. These calls count toward the limit on subrequests to Cloudflare services ([Workers Free limits](platform.md#workers-free-limits)); each upload is its own request, so the number per invocation does not depend on the number of files in the version.
 
-When a call fails, the error is thrown without a retry. A file that was not written can be written by sending the same upload again. A marker whose pending version was never recorded stays, and its number becomes a [gap](database.md#gaps). Objects are not deleted only because the database has no matching version ([Notes for follow-up designs](platform.md#notes-for-follow-up-designs)).
+When a call fails, the error is thrown without a retry. A file that was not written can be written by sending the same upload again. A marker whose pending version was never recorded stays, and its number becomes a [gap](database.md#gaps). Objects are deleted when the database has no matching row only by the steps in [Deleting](#deleting), and the marker of a number stays while its artifact exists.
 
 Starting a version checks that the artifact exists before it writes anything to R2, and an upload checks the artifact and the pending version when it reserves its path, before it writes the file ([Pending versions](database.md#pending-versions)). A start or an upload that passed its check can still write after the artifact or the version has been deleted; it then reads the database again and deletes what it wrote ([Deleting](database.md#deleting) in database.md).
 
@@ -96,7 +96,7 @@ When presigned PUT URLs are used:
 
 ## Point-in-time recovery
 
-Version markers are kept in R2, independently of D1, and record which version numbers have been used. After D1 is restored with Time Travel, `list({ prefix: "<artifact-id>/", delimiter: "/" })` returns only the version markers in `objects` (the version directories appear in `delimitedPrefixes`), and the highest number among them is the M that moves allocation past the used numbers ([Point-in-time recovery](database.md#point-in-time-recovery) in database.md). Deleting a version leaves only its marker, which has no content ([Notes for follow-up designs](platform.md#notes-for-follow-up-designs)). Recording metadata such as titles and version notes in R2 is not covered by this document.
+Version markers are kept in R2, independently of D1, and record which version numbers have been used. Deleting an artifact deletes its markers, so after D1 is restored to a time before an artifact was deleted, the numbers that artifact used after that time are no longer recorded ([Point-in-time recovery and object storage](platform.md#point-in-time-recovery-and-object-storage)). After D1 is restored with Time Travel, `list({ prefix: "<artifact-id>/", delimiter: "/" })` returns only the version markers in `objects` (the version directories appear in `delimitedPrefixes`), and the highest number among them is the M that moves allocation past the used numbers ([Point-in-time recovery](database.md#point-in-time-recovery) in database.md). Deleting a version leaves only its marker, which has no content ([Notes for follow-up designs](platform.md#notes-for-follow-up-designs)). Recording metadata such as titles and version notes in R2 is not covered by this document.
 
 ## Decisions
 

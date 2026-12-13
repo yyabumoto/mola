@@ -704,7 +704,8 @@ describe("methods and paths", () => {
     ["POST", `/artifacts/${id}/pending-versions/1/file`, "PUT"],
     ["PUT", `/artifacts/${id}/pending-versions/1/files`, "GET, HEAD"],
     ["GET", `/artifacts/${id}/versions`, "POST"],
-    ["DELETE", `/artifacts/${id}/versions/1`, "PATCH"],
+    ["GET", `/artifacts/${id}/versions/1`, "PATCH, DELETE"],
+    ["POST", `/artifacts/${id}/versions/1`, "PATCH, DELETE"],
   ])("answers %s %s with 405 and Allow: %s", async (method, path, allow) => {
     const response = await request(method, path, headers());
     expect(response.headers.get("Allow")).toBe(allow);
