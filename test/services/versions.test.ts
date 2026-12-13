@@ -3,12 +3,18 @@ import { describe, expect, it } from "vitest";
 import {
   createArtifact,
   DEFAULT_TITLE,
+  deleteArtifactRow,
   getArtifactWithVersions,
   updateArtifact,
 } from "../../src/db/artifacts";
 import { getPendingVersion } from "../../src/db/pending-versions";
-import { registerVersion } from "../../src/db/versions";
+import {
+  deleteVersionRow,
+  getVersionNumberState,
+  registerVersion,
+} from "../../src/db/versions";
 import { MAX_VERSION_BYTES, MAX_VERSION_FILES } from "../../src/limits";
+import { deleteVersion } from "../../src/services/deletion";
 import {
   registerPendingVersion,
   startVersion,
@@ -16,6 +22,7 @@ import {
 } from "../../src/services/versions";
 import {
   createVersionMarker,
+  deleteArtifactFiles,
   deleteVersionFiles,
   listVersionFiles,
   putVersionFile,
@@ -25,7 +32,6 @@ import {
   insertPendingFileRow,
   insertPendingFileRows,
   randomArtifactId,
-  trashArtifact,
 } from "../helpers";
 
 const NOW = 1_800_000_000_000;
@@ -109,36 +115,89 @@ describe("startVersion", () => {
     });
   });
 
-  it("returns artifact-trashed for an artifact in the trash without using a number, a row or an R2 object", async () => {
-    const id = randomArtifactId();
-    await insertArtifact(id);
-    await trashArtifact(id);
-    expect(await startVersion(env.DB, env.BUCKET, id, NOW)).toEqual({
-      ok: false,
-      reason: "artifact-trashed",
-    });
-    expect(await nextVersionNumber(id)).toBe(1);
-    expect(await pendingNumbers(id)).toEqual([]);
-    expect(await keysOf(id)).toEqual([]);
-  });
-
-  it("returns artifact-trashed when the artifact is moved to the trash after the check, leaving only the version marker", async () => {
+  it("returns not-found and leaves no object when the artifact is deleted after the number is allocated", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     // allocateVersionNumber is the only caller of batch in startVersion.
     const db = wrap(env.DB, {
       batch: async <T>(statements: D1PreparedStatement[]) => {
         const results = await env.DB.batch<T>(statements);
-        await trashArtifact(id);
+        await deleteArtifactRow(env.DB, id);
+        await deleteArtifactFiles(env.BUCKET, id);
         return results;
       },
     });
     expect(await startVersion(db, env.BUCKET, id, NOW)).toEqual({
       ok: false,
-      reason: "artifact-trashed",
+      reason: "not-found",
     });
     expect(await pendingNumbers(id)).toEqual([]);
+    expect(await keysOf(id)).toEqual([]);
+  });
+
+  it("leaves no version marker when the artifact is deleted around the creation of the marker", async () => {
+    /** env.BUCKET that runs before() and after() around the put of a marker. */
+    const aroundMarker = (
+      before: () => Promise<unknown>,
+      after: () => Promise<unknown>,
+    ) =>
+      wrap(env.BUCKET, {
+        put: (async (
+          key: string,
+          value: Parameters<R2Bucket["put"]>[1],
+          options?: R2PutOptions,
+        ) => {
+          await before();
+          const result = await env.BUCKET.put(key, value, options);
+          await after();
+          return result;
+        }) as R2Bucket["put"],
+      });
+
+    // The row and the objects are deleted before the marker is created.
+    const first = randomArtifactId();
+    await insertArtifact(first);
+    const bucketA = aroundMarker(
+      async () => {
+        await deleteArtifactRow(env.DB, first);
+        await deleteArtifactFiles(env.BUCKET, first);
+      },
+      async () => {},
+    );
+    expect(await startVersion(env.DB, bucketA, first, NOW)).toEqual({
+      ok: false,
+      reason: "not-found",
+    });
+    expect(await keysOf(first)).toEqual([]);
+
+    // The row is deleted before the marker is created, and the objects after.
+    const second = randomArtifactId();
+    await insertArtifact(second);
+    const bucketB = aroundMarker(
+      () => deleteArtifactRow(env.DB, second),
+      () => deleteArtifactFiles(env.BUCKET, second),
+    );
+    expect(await startVersion(env.DB, bucketB, second, NOW)).toEqual({
+      ok: false,
+      reason: "not-found",
+    });
+    expect(await keysOf(second)).toEqual([]);
+  });
+
+  it("throws and keeps the version marker when the pending row is not inserted while the artifact exists", async () => {
+    const id = randomArtifactId();
+    await insertArtifact(id);
+    const db = wrap(env.DB, {
+      prepare: (query: string) =>
+        env.DB.prepare(
+          query.startsWith("INSERT INTO pending_versions")
+            ? `${query} AND 0`
+            : query,
+        ),
+    });
+    await expect(startVersion(db, env.BUCKET, id, NOW)).rejects.toThrow(Error);
     expect(await keysOf(id)).toEqual([`${id}/1`]);
+    expect(await pendingNumbers(id)).toEqual([]);
   });
 
   it("rethrows an error from creating the version marker without creating a row", async () => {
@@ -252,6 +311,25 @@ async function artifactWithStarted(
 ): Promise<{ id: string; number: number }> {
   const id = randomArtifactId();
   await insert(id);
+  const started = await startVersion(env.DB, env.BUCKET, id, NOW);
+  if (!started.ok) {
+    throw new Error("start failed");
+  }
+  return { id, number: started.pending.number };
+}
+
+/** An artifact with version 1 registered and version 2 started, so version 2 can be deleted once registered. */
+async function artifactWithRegisteredAndStarted(): Promise<{
+  id: string;
+  number: number;
+}> {
+  const { id, number: first } = await artifactWithStarted();
+  await putVersionFile(env.BUCKET, id, first, "index.html", "<p>1</p>");
+  await insertPendingFileRow(id, first, "index.html", 8, NOW);
+  await registerVersion(env.DB, id, first, null, NOW, {
+    fileCount: 1,
+    title: null,
+  });
   const started = await startVersion(env.DB, env.BUCKET, id, NOW);
   if (!started.ok) {
     throw new Error("start failed");
@@ -464,7 +542,7 @@ describe("uploadVersionFile", () => {
     expect(await stored(id, number, "index.html")).toBe("<p>1</p>");
   });
 
-  it("returns the reason without writing to R2 for a missing artifact, an expired version and an artifact in the trash", async () => {
+  it("returns the reason without writing to R2 for a missing artifact and an expired version", async () => {
     expect(
       await upload(randomArtifactId(), 1, "index.html", "<p>1</p>"),
     ).toEqual({ ok: false, reason: "not-found" });
@@ -477,15 +555,6 @@ describe("uploadVersionFile", () => {
     ).toEqual({ ok: false, reason: "not-found" });
     expect(await keysOf(expired.id)).toEqual([
       `${expired.id}/${expired.number}`,
-    ]);
-
-    const trashed = await artifactWithStarted();
-    await trashArtifact(trashed.id);
-    expect(
-      await upload(trashed.id, trashed.number, "index.html", "<p>1</p>"),
-    ).toEqual({ ok: false, reason: "artifact-trashed" });
-    expect(await keysOf(trashed.id)).toEqual([
-      `${trashed.id}/${trashed.number}`,
     ]);
   });
 
@@ -570,7 +639,7 @@ describe("uploadVersionFile", () => {
     expect(await stored(id, number, "index.html")).toBeNull();
   });
 
-  it("stores the file of an upload whose path was reserved before the artifact was moved to the trash, and refuses later uploads", async () => {
+  it("returns not-found without writing or throwing when the version marker is deleted after the reservation", async () => {
     const { id, number } = await artifactWithStarted();
     const result = await uploadVersionFile(
       env.DB,
@@ -580,25 +649,147 @@ describe("uploadVersionFile", () => {
       "index.html",
       8,
       async () => {
-        await trashArtifact(id);
+        await env.BUCKET.delete(`${id}/${number}`);
         return bytes("<p>1</p>");
       },
       NOW,
     );
-    expect(result).toMatchObject({ ok: true, created: true });
-    expect(await stored(id, number, "index.html")).toBe("<p>1</p>");
+    expect(result).toEqual({ ok: false, reason: "not-found" });
+    expect(await keysOf(id)).toEqual([]);
+  });
 
-    expect(await upload(id, number, "index.html", "<p>1</p>")).toEqual({
-      ok: false,
-      reason: "artifact-trashed",
-    });
-    expect(await upload(id, number, "app.js", "1;")).toEqual({
-      ok: false,
-      reason: "artifact-trashed",
-    });
-    expect((await keysOf(id)).toSorted()).toEqual(
-      [`${id}/${number}`, `${id}/${number}/index.html`].toSorted(),
+  it("deletes the file it created when the artifact row is deleted after the reservation and R2 is not", async () => {
+    const { id, number } = await artifactWithStarted();
+    const result = await uploadVersionFile(
+      env.DB,
+      env.BUCKET,
+      id,
+      number,
+      "index.html",
+      8,
+      async () => {
+        await deleteArtifactRow(env.DB, id);
+        return bytes("<p>1</p>");
+      },
+      NOW,
     );
+    expect(result).toEqual({ ok: false, reason: "not-found" });
+    expect(await keysOf(id)).toEqual([`${id}/${number}`]);
+  });
+
+  it("returns not-found and leaves nothing in R2 when the artifact is deleted after the reservation", async () => {
+    const { id, number } = await artifactWithStarted();
+    const result = await uploadVersionFile(
+      env.DB,
+      env.BUCKET,
+      id,
+      number,
+      "index.html",
+      8,
+      async () => {
+        await deleteArtifactRow(env.DB, id);
+        await deleteArtifactFiles(env.BUCKET, id);
+        return bytes("<p>1</p>");
+      },
+      NOW,
+    );
+    expect(result).toEqual({ ok: false, reason: "not-found" });
+    expect(await keysOf(id)).toEqual([]);
+  });
+
+  it("deletes the file of an upload that writes after its version was registered and deleted", async () => {
+    const { id, number } = await artifactWithRegisteredAndStarted();
+    const bucket = bucketBeforeFilePut(async () => {
+      expect(
+        await upload(id, number, "index.html", "AAAA", { now: NOW + 1 }),
+      ).toMatchObject({ ok: true, created: true });
+      expect(
+        await registerPendingVersion(
+          env.DB,
+          env.BUCKET,
+          id,
+          number,
+          null,
+          NOW + 2,
+        ),
+      ).toMatchObject({ ok: true, alreadyRegistered: false });
+      expect(await deleteVersionRow(env.DB, id, number, NOW + 3)).toEqual({
+        status: "deleted",
+      });
+      await deleteVersionFiles(env.BUCKET, id, number);
+    });
+    expect(
+      await upload(id, number, "index.html", "BBBB", { now: NOW + 4, bucket }),
+    ).toEqual({ ok: false, reason: "not-found" });
+    expect(await listVersionFiles(env.BUCKET, id, number)).toEqual([]);
+    expect(await env.BUCKET.head(`${id}/${number}`)).not.toBeNull();
+  });
+
+  it.each(["version", "artifact"])(
+    "returns not-found without throwing when the existing file is deleted with its %s between the put and the head",
+    async (target) => {
+      const { id, number } = await artifactWithRegisteredAndStarted();
+      let heads = 0;
+      const bucket = wrap(
+        bucketBeforeFilePut(async () => {
+          expect(
+            await upload(id, number, "index.html", "AAAA", { now: NOW + 1 }),
+          ).toMatchObject({ ok: true, created: true });
+          expect(
+            await registerPendingVersion(
+              env.DB,
+              env.BUCKET,
+              id,
+              number,
+              null,
+              NOW + 2,
+            ),
+          ).toMatchObject({ ok: true });
+        }),
+        {
+          head: async (key: string) => {
+            heads++;
+            // The first head reads the marker; the second follows the refused put.
+            if (heads === 2) {
+              if (target === "version") {
+                await deleteVersionRow(env.DB, id, number, NOW + 3);
+                await deleteVersionFiles(env.BUCKET, id, number);
+              } else {
+                await deleteArtifactRow(env.DB, id);
+                await deleteArtifactFiles(env.BUCKET, id);
+              }
+            }
+            return env.BUCKET.head(key);
+          },
+        },
+      );
+      expect(
+        await upload(id, number, "index.html", "BBBB", {
+          now: NOW + 4,
+          bucket,
+        }),
+      ).toEqual({ ok: false, reason: "not-found" });
+      expect(await listVersionFiles(env.BUCKET, id, number)).toEqual([]);
+    },
+  );
+
+  it("throws when the existing file of a pending version is deleted between the put and the head", async () => {
+    const { id, number } = await artifactWithStarted();
+    const key = `${id}/${number}/index.html`;
+    await env.BUCKET.put(key, "<p>1</p>");
+    let heads = 0;
+    const bucket = wrap(env.BUCKET, {
+      head: async (k: string) => {
+        heads++;
+        if (heads === 2) {
+          await env.BUCKET.delete(key);
+        }
+        return env.BUCKET.head(k);
+      },
+    });
+    await expect(
+      upload(id, number, "index.html", "<p>1</p>", { bucket }),
+    ).rejects.toThrow(Error);
   });
 
   it("stores the body of one of two concurrent uploads of the same path and answers both with 201", async () => {
@@ -648,6 +839,78 @@ describe("uploadVersionFile", () => {
     expect(await reservations(id)).toEqual([
       { path: "index.html", size: 4, stored_at: NOW + 1 },
     ]);
+  });
+
+  it("keeps the file it created when another attempt records it and the version is registered before this upload records it", async () => {
+    const { id, number } = await artifactWithStarted();
+    // After Y creates the object and before Y records it, X uploads the same
+    // path and size, finds the object and records it, and the version is
+    // registered.
+    const bucket = wrap(env.BUCKET, {
+      put: (async (
+        key: string,
+        value: Parameters<R2Bucket["put"]>[1],
+        options?: R2PutOptions,
+      ) => {
+        const result = await env.BUCKET.put(key, value, options);
+        if (key.split("/").length > 2) {
+          expect(
+            await upload(id, number, "index.html", "AAAA", { now: NOW + 2 }),
+          ).toMatchObject({ ok: true, created: true });
+          expect(
+            await registerPendingVersion(
+              env.DB,
+              env.BUCKET,
+              id,
+              number,
+              null,
+              NOW + 3,
+            ),
+          ).toMatchObject({ ok: true, alreadyRegistered: false });
+        }
+        return result;
+      }) as R2Bucket["put"],
+    });
+    expect(
+      await upload(id, number, "index.html", "BBBB", { now: NOW + 1, bucket }),
+    ).toEqual({ ok: false, reason: "not-found" });
+    expect(await stored(id, number, "index.html")).toBe("BBBB");
+    expect(await getVersionNumberState(env.DB, id, number)).toBe("registered");
+  });
+
+  it("does not delete a file it did not create, even when its version has been deleted, and leaves it to the deletion sent again", async () => {
+    const { id, number } = await artifactWithRegisteredAndStarted();
+    // Before Y's put, X stores the same path and size, the version is
+    // registered, and only its row is deleted, as by a deletion whose R2
+    // step has not run yet.
+    const bucket = bucketBeforeFilePut(async () => {
+      expect(
+        await upload(id, number, "index.html", "AAAA", { now: NOW + 1 }),
+      ).toMatchObject({ ok: true, created: true });
+      expect(
+        await registerPendingVersion(
+          env.DB,
+          env.BUCKET,
+          id,
+          number,
+          null,
+          NOW + 2,
+        ),
+      ).toMatchObject({ ok: true, alreadyRegistered: false });
+      expect(await deleteVersionRow(env.DB, id, number, NOW + 3)).toEqual({
+        status: "deleted",
+      });
+    });
+    expect(
+      await upload(id, number, "index.html", "BBBB", { now: NOW + 4, bucket }),
+    ).toEqual({ ok: false, reason: "not-found" });
+    expect(await getVersionNumberState(env.DB, id, number)).toBe("unused");
+    expect(await stored(id, number, "index.html")).toBe("AAAA");
+
+    expect(
+      await deleteVersion(env.DB, env.BUCKET, id, number, NOW + 5),
+    ).toEqual({ ok: true });
+    expect(await listVersionFiles(env.BUCKET, id, number)).toEqual([]);
   });
 
   it("returns not-found for an upload whose reservation was deleted by registration before its put, without changing the registered files", async () => {
@@ -873,6 +1136,21 @@ describe("registerPendingVersion", () => {
     expect(gets).toBe(0);
     const found = await getArtifactWithVersions(env.DB, second.id);
     expect(found?.artifact.title).toBe("Untitled");
+  });
+
+  it("returns not-found when the artifact is deleted before index.html is read", async () => {
+    const { id, number } = await untitledArtifact();
+    await upload(id, number, "index.html", "<title>T</title>");
+    const bucket = wrap(env.BUCKET, {
+      get: (async (key: string) => {
+        await deleteArtifactRow(env.DB, id);
+        await deleteArtifactFiles(env.BUCKET, id);
+        return env.BUCKET.get(key);
+      }) as R2Bucket["get"],
+    });
+    expect(
+      await registerPendingVersion(env.DB, bucket, id, number, null, NOW + 1),
+    ).toEqual({ ok: false, reason: "not-found" });
   });
 
   it("throws when index.html is recorded as stored but is not in R2", async () => {

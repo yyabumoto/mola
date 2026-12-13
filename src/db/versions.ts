@@ -38,10 +38,10 @@ export interface Version {
 
 export type UpdateVersionNoteResult =
   | { ok: true; version: Version }
-  | { ok: false; reason: "not-found" | "artifact-trashed" };
+  | { ok: false; reason: "not-found" };
 
 /**
- * Sets the note of a registered version of an artifact not in the trash.
+ * Sets the note of a registered version.
  * updated_at of the version changes only when the note changes; the
  * artifact's updated_at does not change.
  */
@@ -58,34 +58,22 @@ export async function updateVersionNote(
         `UPDATE versions
          SET note = ?3,
              updated_at = CASE WHEN note IS NOT ?3 THEN ?4 ELSE updated_at END
-         WHERE artifact_id = ?1 AND number = ?2
-           AND EXISTS (SELECT 1 FROM artifacts WHERE id = ?1 AND trashed_at IS NULL)`,
+         WHERE artifact_id = ?1 AND number = ?2`,
       )
       .bind(artifactId, number, note, now),
     db
       .prepare(
-        `SELECT a.trashed_at, v.note, v.created_at, v.updated_at
-         FROM artifacts AS a
-         LEFT JOIN versions AS v ON v.artifact_id = a.id AND v.number = ?2
-         WHERE a.id = ?1`,
+        "SELECT note, created_at, updated_at FROM versions WHERE artifact_id = ?1 AND number = ?2",
       )
       .bind(artifactId, number),
   ]);
   const row = selected.results[0] as
-    | {
-        trashed_at: number | null;
-        note: string | null;
-        created_at: number | null;
-        updated_at: number | null;
-      }
+    | { note: string | null; created_at: number; updated_at: number }
     | undefined;
-  if (row === undefined || row.created_at === null) {
+  if (row === undefined) {
     return { ok: false, reason: "not-found" };
   }
   if (updated.meta.changes === 0) {
-    if (row.trashed_at !== null) {
-      return { ok: false, reason: "artifact-trashed" };
-    }
     throw new Error(
       `Updating the note of version ${number} of ${artifactId} changed no row, and no reason was found`,
     );
@@ -97,13 +85,13 @@ export async function updateVersionNote(
       number,
       note: row.note,
       createdAt: row.created_at,
-      updatedAt: row.updated_at as number,
+      updatedAt: row.updated_at,
     },
   };
 }
 
 export interface RegistrationState {
-  artifact: { title: string; trashed: boolean; hasVersions: boolean } | null;
+  artifact: { title: string; hasVersions: boolean } | null;
   /** The registered version with the number. */
   registered: Version | null;
   /** The pending version with the number, only when it has not expired. */
@@ -127,7 +115,7 @@ export async function getRegistrationState(
   const [artifact, version, pending, files, newer] = await db.batch([
     db
       .prepare(
-        `SELECT title, trashed_at,
+        `SELECT title,
            EXISTS (SELECT 1 FROM versions WHERE artifact_id = ?1) AS has_versions
          FROM artifacts WHERE id = ?1`,
       )
@@ -157,7 +145,7 @@ export async function getRegistrationState(
       .bind(artifactId, number),
   ]);
   const artifactRow = artifact.results[0] as
-    | { title: string; trashed_at: number | null; has_versions: number }
+    | { title: string; has_versions: number }
     | undefined;
   const versionRow = version.results[0] as
     | { note: string | null; created_at: number; updated_at: number }
@@ -176,7 +164,6 @@ export async function getRegistrationState(
         ? null
         : {
             title: artifactRow.title,
-            trashed: artifactRow.trashed_at !== null,
             hasVersions: artifactRow.has_versions === 1,
           },
     registered:
@@ -211,7 +198,6 @@ export type RegisterVersionResult =
       ok: false;
       reason:
         | "not-found"
-        | "artifact-trashed"
         | "upload-in-progress"
         | "missing-index-html"
         | "newer-version-exists";
@@ -230,13 +216,7 @@ export function registrationOutcome(
   if (state.registered !== null) {
     return { ok: true, version: state.registered, alreadyRegistered: true };
   }
-  if (state.artifact === null) {
-    return { ok: false, reason: "not-found" };
-  }
-  if (state.artifact.trashed) {
-    return { ok: false, reason: "artifact-trashed" };
-  }
-  if (state.pending === null) {
+  if (state.artifact === null || state.pending === null) {
     return { ok: false, reason: "not-found" };
   }
   if (state.unstoredCount > 0 || state.fileCount !== expectedFileCount) {
@@ -280,7 +260,6 @@ export async function registerVersion(
          JOIN artifacts AS a ON a.id = p.artifact_id
          WHERE p.artifact_id = ?1 AND p.number = ?2
            AND p.expires_at > ?4
-           AND a.trashed_at IS NULL
            AND NOT EXISTS (SELECT 1 FROM versions AS v WHERE v.artifact_id = ?1 AND v.number > ?2)
            AND NOT EXISTS (SELECT 1 FROM pending_version_files
                            WHERE artifact_id = ?1 AND number = ?2 AND stored_at IS NULL)
@@ -331,4 +310,117 @@ export async function registerVersion(
   throw new Error(
     `Registering version ${number} of ${artifactId} inserted nothing, and no reason was found`,
   );
+}
+
+/**
+ * The state of a version number of an artifact. "unused" is a number that has
+ * been allocated and has neither a versions row nor a pending_versions row:
+ * its version was deleted, its start failed, or its start has not inserted
+ * the pending row yet.
+ */
+export type VersionNumberState =
+  | "artifact-not-found"
+  | "not-allocated"
+  | "registered"
+  | "pending"
+  | "unused";
+
+const SELECT_VERSION_NUMBER_STATE = `SELECT a.next_version_number,
+  EXISTS (SELECT 1 FROM versions WHERE artifact_id = ?1 AND number = ?2) AS registered,
+  EXISTS (SELECT 1 FROM pending_versions WHERE artifact_id = ?1 AND number = ?2) AS pending
+FROM artifacts AS a WHERE a.id = ?1`;
+
+interface VersionNumberStateRow {
+  next_version_number: number;
+  registered: number;
+  pending: number;
+}
+
+function toVersionNumberState(
+  row: VersionNumberStateRow | undefined | null,
+  number: number,
+): VersionNumberState {
+  if (row === undefined || row === null) {
+    return "artifact-not-found";
+  }
+  if (row.registered === 1) {
+    return "registered";
+  }
+  if (row.pending === 1) {
+    return "pending";
+  }
+  if (number >= row.next_version_number) {
+    return "not-allocated";
+  }
+  return "unused";
+}
+
+/**
+ * Reads in one query whether the artifact exists, whether the number has been
+ * allocated, and whether it has a versions row or a pending_versions row,
+ * expired or not.
+ */
+export async function getVersionNumberState(
+  db: D1Database,
+  artifactId: string,
+  number: number,
+): Promise<VersionNumberState> {
+  const row = await db
+    .prepare(SELECT_VERSION_NUMBER_STATE)
+    .bind(artifactId, number)
+    .first<VersionNumberStateRow>();
+  return toVersionNumberState(row, number);
+}
+
+export type DeleteVersionRowResult =
+  | { status: "deleted" }
+  | { status: "last-version" }
+  | { status: "absent"; state: Exclude<VersionNumberState, "registered"> };
+
+/**
+ * Deletes the versions row of a registered version and advances the
+ * artifact's updated_at, in one batch, unless it is the artifact's only
+ * registered version. Pending versions do not count.
+ */
+export async function deleteVersionRow(
+  db: D1Database,
+  artifactId: string,
+  number: number,
+  now: number,
+): Promise<DeleteVersionRowResult> {
+  // The update and the delete carry the same condition and are evaluated in
+  // the same transaction, and the update does not change versions, so
+  // updated_at advances only when the row is deleted. Deletions sent at the
+  // same time run one after the other, so the later one finds no other
+  // version and an artifact never loses its last one.
+  const [, deleted, selected] = await db.batch([
+    db
+      .prepare(
+        `UPDATE artifacts SET updated_at = ?3
+         WHERE id = ?1
+           AND EXISTS (SELECT 1 FROM versions WHERE artifact_id = ?1 AND number = ?2)
+           AND EXISTS (SELECT 1 FROM versions WHERE artifact_id = ?1 AND number <> ?2)`,
+      )
+      .bind(artifactId, number, now),
+    db
+      .prepare(
+        `DELETE FROM versions
+         WHERE artifact_id = ?1 AND number = ?2
+           AND EXISTS (SELECT 1 FROM versions WHERE artifact_id = ?1 AND number <> ?2)`,
+      )
+      .bind(artifactId, number),
+    db.prepare(SELECT_VERSION_NUMBER_STATE).bind(artifactId, number),
+  ]);
+  if (deleted.meta.changes === 1) {
+    return { status: "deleted" };
+  }
+  // Nothing was deleted. The read only classifies the result.
+  const state = toVersionNumberState(
+    selected.results[0] as VersionNumberStateRow | undefined,
+    number,
+  );
+  if (state === "registered") {
+    return { status: "last-version" };
+  }
+  return { status: "absent", state };
 }

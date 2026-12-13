@@ -7,7 +7,6 @@ import {
   insertSessionRow,
   insertVersion,
   randomArtifactId,
-  trashArtifact,
 } from "../helpers";
 import {
   createSessionCookie,
@@ -25,7 +24,6 @@ const ARTIFACT_KEYS = [
   "latestVersion",
   "createdAt",
   "updatedAt",
-  "trashedAt",
 ];
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
@@ -37,7 +35,6 @@ interface ArtifactBody {
   latestVersion: number | null;
   createdAt: string;
   updatedAt: string;
-  trashedAt: string | null;
   versions?: { number: number; note: string | null }[];
 }
 
@@ -83,16 +80,19 @@ async function expectError(
   expect(response.headers.get("Cache-Control")).toBe("no-store");
 }
 
-async function insertArtifactAt(
-  id: string,
-  updatedAt: number,
-  trashedAt: number | null = null,
-): Promise<void> {
+async function insertArtifactAt(id: string, updatedAt: number): Promise<void> {
   await env.DB.prepare(
-    "INSERT INTO artifacts (id, title, created_at, updated_at, trashed_at) VALUES (?1, 'T', ?2, ?2, ?3)",
+    "INSERT INTO artifacts (id, title, created_at, updated_at) VALUES (?1, 'T', ?2, ?2)",
   )
-    .bind(id, updatedAt, trashedAt)
+    .bind(id, updatedAt)
     .run();
+}
+
+function base64url(text: string): string {
+  return btoa(text)
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
 }
 
 function putVisibility(
@@ -154,6 +154,7 @@ describe("authentication", () => {
     ["GET", "/artifacts/not-an-id"],
     ["PATCH", "/artifacts/not-an-id"],
     ["DELETE", `/artifacts/${existing}`],
+    ["DELETE", `/artifacts/${existing}/versions/1`],
     ["PUT", "/artifacts"],
     ["PUT", `/artifacts/${existing}/visibility`],
   ];
@@ -240,7 +241,6 @@ describe("POST /artifacts", () => {
       description: "Q3",
       visibility: "private",
       latestVersion: null,
-      trashedAt: null,
     });
     expect(body.id).toMatch(/^[0-9a-hjkmnp-tv-z]{20}$/);
     expect(body.createdAt).toMatch(TIME);
@@ -382,34 +382,34 @@ describe("GET /artifacts", () => {
   });
 
   it("returns nextCursor: null on the last page", async () => {
-    const response = await list("?trashed=true&limit=100");
+    const oldest = randomArtifactId();
+    await insertArtifactAt(oldest, 0);
+    // A cursor just after time 1 leaves only the artifacts with time 0.
+    const cursor = base64url("a.1.00000000000000000000");
+    const response = await list(`?limit=100&cursor=${cursor}`);
     const body = (await response.json()) as ListBody;
+    expect(body.artifacts.map((a) => a.id)).toContain(oldest);
     expect(body.artifacts.length).toBeLessThan(100);
     expect(body.nextCursor).toBeNull();
   });
 
-  it("lists only artifacts in the trash with trashed=true, and artifacts without versions with latestVersion: null", async () => {
-    const trashed = randomArtifactId();
-    const active = randomArtifactId();
-    await insertArtifactAt(trashed, Date.now(), 250_000_000_000_000);
-    await insertArtifactAt(active, Date.now());
-    await insertVersion(active, 2);
+  it("lists artifacts with versions with their latestVersion, and artifacts without versions with latestVersion: null", async () => {
+    const without = randomArtifactId();
+    const withVersions = randomArtifactId();
+    await insertArtifactAt(without, Date.now());
+    await insertArtifactAt(withVersions, Date.now());
+    await insertVersion(withVersions, 2);
 
-    const inTrash = await listAll("?trashed=true");
-    expect(inTrash[0]).toMatchObject({ id: trashed, latestVersion: null });
-    expect(inTrash[0].trashedAt).toMatch(TIME);
-    expect(inTrash.map((a) => a.id)).not.toContain(active);
-
-    const outside = await listAll("?trashed=false");
-    expect(outside.map((a) => a.id)).not.toContain(trashed);
-    expect(outside.find((a) => a.id === active)?.latestVersion).toBe(2);
+    const all = await listAll("");
+    expect(all.find((a) => a.id === without)?.latestVersion).toBeNull();
+    expect(all.find((a) => a.id === withVersions)?.latestVersion).toBe(2);
   });
 
   it.each([
     ["?limit=0", "limit"],
     ["?limit=101", "limit"],
     ["?limit=abc", "limit"],
-    ["?trashed=yes", "trashed"],
+    ["?trashed=true", "trashed"],
     ["?sort=title", "sort"],
     ["?limit=1&limit=2", "limit"],
     ["?cursor=not-a-cursor", "cursor"],
@@ -417,18 +417,15 @@ describe("GET /artifacts", () => {
     await expectError(await list(search), 400, "invalid_request", field);
   });
 
-  it("answers a cursor of the other trashed value with 400", async () => {
-    await insertArtifactAt(randomArtifactId(), 1, 1);
-    await insertArtifactAt(randomArtifactId(), 1, 2);
-    const response = await list("?trashed=true&limit=1");
-    const { nextCursor } = (await response.json()) as ListBody;
-    expect(nextCursor).not.toBeNull();
+  it("answers a cursor of the form t.<time>.<id> with 400, and accepts a.<time>.<id>", async () => {
+    const id = randomArtifactId();
     await expectError(
-      await list(`?trashed=false&cursor=${nextCursor}`),
+      await list(`?cursor=${base64url(`t.1.${id}`)}`),
       400,
       "invalid_request",
       "cursor",
     );
+    expect((await list(`?cursor=${base64url(`a.1.${id}`)}`)).status).toBe(200);
   });
 });
 
@@ -461,18 +458,6 @@ describe("GET /artifacts/<id>", () => {
         updatedAt: expect.stringMatching(TIME),
       },
     ]);
-  });
-
-  it("returns an artifact in the trash with trashedAt", async () => {
-    const { id } = await created();
-    await trashArtifact(id);
-    const response = await request(
-      "GET",
-      `/artifacts/${id}`,
-      sameOrigin(session),
-    );
-    expect(response.status).toBe(200);
-    expect(((await response.json()) as ArtifactBody).trashedAt).toMatch(TIME);
   });
 
   it.each([
@@ -533,16 +518,6 @@ describe("PATCH /artifacts/<id>", () => {
       400,
       "invalid_request",
       "title",
-    );
-  });
-
-  it("answers an artifact in the trash with 409 artifact_trashed", async () => {
-    const { id } = await created();
-    await trashArtifact(id);
-    await expectError(
-      await patch(id, '{"title":"A"}'),
-      409,
-      "artifact_trashed",
     );
   });
 
@@ -790,39 +765,6 @@ describe("PUT /artifacts/<id>/visibility", () => {
     );
   });
 
-  it("answers 409 artifact_trashed for an artifact in the trash made public, and makes a public one in the trash private", async () => {
-    const { id } = await withVersion();
-    await trashArtifact(id);
-    await expectError(
-      await putVisibility(id, '{"visibility":"public"}'),
-      409,
-      "artifact_trashed",
-    );
-    expect((await fetchArtifact(id)).visibility).toBe("private");
-
-    const trashed = await publicArtifact();
-    await trashArtifact(trashed.id);
-    const before = await fetchArtifact(trashed.id);
-    const response = await putVisibility(
-      trashed.id,
-      '{"visibility":"private"}',
-    );
-    expect(response.status).toBe(200);
-    const body = (await response.json()) as ArtifactBody;
-    expect(body.visibility).toBe("private");
-    expect(body.trashedAt).toBe(before.trashedAt);
-  });
-
-  it("answers 409 artifact_trashed for an artifact in the trash without versions made public", async () => {
-    const { id } = await created();
-    await trashArtifact(id);
-    await expectError(
-      await putVisibility(id, '{"visibility":"public"}'),
-      409,
-      "artifact_trashed",
-    );
-  });
-
   it.each([
     ["{}", "visibility"],
     ['{"visibility":null}', "visibility"],
@@ -1015,10 +957,10 @@ describe("query parameters not defined for the endpoint", () => {
 
 describe("methods and paths", () => {
   it.each([
-    ["DELETE", `/artifacts/${randomArtifactId()}`, "GET, HEAD, PATCH"],
-    ["DELETE", "/artifacts/not-an-id", "GET, HEAD, PATCH"],
-    ["POST", `/artifacts/${randomArtifactId()}`, "GET, HEAD, PATCH"],
-    ["OPTIONS", `/artifacts/${randomArtifactId()}`, "GET, HEAD, PATCH"],
+    ["PUT", `/artifacts/${randomArtifactId()}`, "GET, HEAD, PATCH, DELETE"],
+    ["PUT", "/artifacts/not-an-id", "GET, HEAD, PATCH, DELETE"],
+    ["POST", `/artifacts/${randomArtifactId()}`, "GET, HEAD, PATCH, DELETE"],
+    ["OPTIONS", `/artifacts/${randomArtifactId()}`, "GET, HEAD, PATCH, DELETE"],
     ["PUT", "/artifacts", "GET, HEAD, POST"],
     ["DELETE", "/artifacts", "GET, HEAD, POST"],
     ["GET", `/artifacts/${randomArtifactId()}/visibility`, "PUT"],
@@ -1040,11 +982,12 @@ describe("methods and paths", () => {
   });
 
   it.each([
-    `/artifacts/${randomArtifactId()}/`,
-    `/artifacts/${randomArtifactId()}/restore`,
-  ])("answers %s with 404 not_found", async (path) => {
+    ["GET", `/artifacts/${randomArtifactId()}/`],
+    ["GET", `/artifacts/${randomArtifactId()}/restore`],
+    ["POST", `/artifacts/${randomArtifactId()}/restore`],
+  ])("answers %s %s with 404 not_found", async (method, path) => {
     await expectError(
-      await request("GET", path, sameOrigin(session)),
+      await request(method, path, sameOrigin(session)),
       404,
       "not_found",
     );

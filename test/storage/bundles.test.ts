@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   createVersionMarker,
   deleteArtifactFiles,
+  deleteVersionFilePaths,
   deleteVersionFiles,
+  deleteVersionMarker,
   type FileBody,
   getFile,
   listVersionFiles,
@@ -251,12 +253,33 @@ describe("putVersionFile", () => {
     expect(await typeOf("Logo.PNG")).toBe("image/png");
   });
 
-  it("throws Error without writing anything for a version number that has no version marker", async () => {
+  it("returns no-marker without writing anything for a version number that has no version marker", async () => {
     const id = randomArtifactId();
-    const put = putVersionFile(env.BUCKET, id, 1, "index.html", "<p>v1</p>");
-    await expect(put).rejects.toThrow(Error);
-    await expect(put).rejects.not.toThrow(TypeError);
+    expect(
+      await putVersionFile(env.BUCKET, id, 1, "index.html", "<p>v1</p>"),
+    ).toEqual({ ok: false, reason: "no-marker" });
     expect(await listKeys(`${id}/`)).toEqual([]);
+  });
+
+  it("returns gone without writing anything when the existing key is deleted between the put and the head", async () => {
+    const id = randomArtifactId();
+    await storeTestVersion(id, 1, [INDEX]);
+    const key = `${id}/1/index.html`;
+    let heads = 0;
+    const bucket = wrapBucket({
+      head: async (k) => {
+        heads++;
+        // The first head reads the marker; the second follows the refused put.
+        if (heads === 2) {
+          await env.BUCKET.delete(key);
+        }
+        return env.BUCKET.head(k);
+      },
+    });
+    expect(
+      await putVersionFile(bucket, id, 1, "index.html", "<p>other</p>"),
+    ).toEqual({ ok: false, reason: "gone" });
+    expect(await env.BUCKET.head(key)).toBeNull();
   });
 
   it("returns file-exists with the existing size without changing the body when the path already exists", async () => {
@@ -457,14 +480,15 @@ function isMarker(id: string, key: string): boolean {
 }
 
 describe("deleteVersionFiles", () => {
-  it("deletes all files of the version and keeps the version marker", async () => {
+  it("deletes all files of the version, keeps the version marker and returns the number of keys deleted", async () => {
     const id = randomArtifactId();
     await storeTestVersion(id, 1, [
       INDEX,
       { path: "assets/app.js", body: "x" },
     ]);
-    await deleteVersionFiles(env.BUCKET, id, 1);
+    expect(await deleteVersionFiles(env.BUCKET, id, 1)).toBe(2);
     expect(await listKeys(`${id}/`)).toEqual([`${id}/1`]);
+    expect(await deleteVersionFiles(env.BUCKET, id, 1)).toBe(0);
   });
 
   it("keeps objects of other versions and other artifacts", async () => {
@@ -547,7 +571,7 @@ describe("deleteVersionFiles", () => {
 });
 
 describe("deleteArtifactFiles", () => {
-  it("deletes the files and version markers of every version of the artifact", async () => {
+  it("deletes the files and version markers of every version of the artifact and returns the number of keys deleted", async () => {
     const id = randomArtifactId();
     await storeTestVersion(id, 1, [INDEX]);
     await storeTestVersion(id, 2, [
@@ -555,8 +579,9 @@ describe("deleteArtifactFiles", () => {
       { path: "assets/app.js", body: "x" },
     ]);
     await deleteVersionFiles(env.BUCKET, id, 1);
-    await deleteArtifactFiles(env.BUCKET, id);
+    expect(await deleteArtifactFiles(env.BUCKET, id)).toBe(4);
     expect(await listKeys(`${id}/`)).toEqual([]);
+    expect(await deleteArtifactFiles(env.BUCKET, id)).toBe(0);
   });
 
   it("keeps objects of other artifacts", async () => {
@@ -645,6 +670,92 @@ describe("deleteArtifactFiles", () => {
         TypeError,
       );
     }
+    expect(await listKeys(`${id}/`)).toEqual([`${id}/1`, `${id}/1/index.html`]);
+  });
+});
+
+describe("deleteVersionFilePaths", () => {
+  it("deletes only the given files and keeps the version marker and the other files", async () => {
+    const id = randomArtifactId();
+    await storeTestVersion(id, 1, [
+      INDEX,
+      { path: "assets/app.js", body: "x" },
+      { path: "a.css", body: "x" },
+    ]);
+    await deleteVersionFilePaths(env.BUCKET, id, 1, ["assets/app.js", "a.css"]);
+    expect(await listKeys(`${id}/`)).toEqual([`${id}/1`, `${id}/1/index.html`]);
+  });
+
+  it("deletes 1,001 files in two calls", async () => {
+    const id = randomArtifactId();
+    const files = await seedVersions(id, [1], 1001);
+    const { bucket, deleted } = recordingBucket();
+    await deleteVersionFilePaths(
+      bucket,
+      id,
+      1,
+      files.map((key) => key.slice(`${id}/1/`.length)),
+    );
+    expect(deleted.map((keys) => keys.length)).toEqual([1000, 1]);
+    expect(await listKeys(`${id}/`)).toEqual([`${id}/1`]);
+  });
+
+  it("does not throw for a path that does not exist", async () => {
+    const id = randomArtifactId();
+    await storeTestVersion(id, 1, [INDEX]);
+    await deleteVersionFilePaths(env.BUCKET, id, 1, ["missing.html"]);
+    expect(await listKeys(`${id}/`)).toEqual([`${id}/1`, `${id}/1/index.html`]);
+  });
+
+  it("throws TypeError for a malformed ID or number or an empty path without calling R2", async () => {
+    const id = randomArtifactId();
+    await storeTestVersion(id, 1, [INDEX]);
+    const { bucket, deleted } = recordingBucket();
+    for (const [artifactId, version, paths] of [
+      ["", 1, ["index.html"]],
+      [id.toUpperCase(), 1, ["index.html"]],
+      [id, 0, ["index.html"]],
+      [id, 1.5, ["index.html"]],
+      [id, 1, [""]],
+      [id, 1, ["index.html", ""]],
+    ] as const) {
+      await expect(
+        deleteVersionFilePaths(bucket, artifactId, version, paths),
+      ).rejects.toThrow(TypeError);
+    }
+    expect(deleted).toEqual([]);
+    expect(await listKeys(`${id}/`)).toEqual([`${id}/1`, `${id}/1/index.html`]);
+  });
+});
+
+describe("deleteVersionMarker", () => {
+  it("deletes only the version marker and keeps the files", async () => {
+    const id = randomArtifactId();
+    await storeTestVersion(id, 1, [INDEX]);
+    await storeTestVersion(id, 2, [INDEX]);
+    await deleteVersionMarker(env.BUCKET, id, 1);
+    expect(await listKeys(`${id}/`)).toEqual([
+      `${id}/1/index.html`,
+      `${id}/2`,
+      `${id}/2/index.html`,
+    ]);
+  });
+
+  it("throws TypeError for a malformed ID or number without calling R2", async () => {
+    const id = randomArtifactId();
+    await storeTestVersion(id, 1, [INDEX]);
+    const { bucket, deleted } = recordingBucket();
+    for (const [artifactId, version] of [
+      ["", 1],
+      [id.toUpperCase(), 1],
+      [id, 0],
+      [id, Number.NaN],
+    ] as const) {
+      await expect(
+        deleteVersionMarker(bucket, artifactId, version),
+      ).rejects.toThrow(TypeError);
+    }
+    expect(deleted).toEqual([]);
     expect(await listKeys(`${id}/`)).toEqual([`${id}/1`, `${id}/1/index.html`]);
   });
 });
