@@ -16,6 +16,8 @@
     "test:worker": "vitest run --project worker",
     "test:admin-ui": "vitest run --project admin-ui",
     "test:e2e": "playwright test",
+    "check:build": "node scripts/check-build.ts",
+    "test:check-build": "node --test scripts/check-build.test.ts",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
     "deploy": "wrangler deploy --experimental-provision"
