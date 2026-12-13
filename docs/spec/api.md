@@ -386,7 +386,7 @@ The upload is checked before the file is stored:
 | The files of the version and this one stay within the limit per version | `413 version_too_large` |
 | The path has not been reserved or stored with another `Content-Length` | `409 file_exists` |
 
-The first upload of a path that passes these checks **reserves** the path with its size. An upload of a path that is already reserved is not counted again toward the limits. The limits count every reserved path, so uploads sent at the same time cannot together go over them. The file is **stored** when an upload of the path succeeds; it is then part of the pending version.
+The first upload of a path that passes these checks **reserves** the path with its size. The limits on files and size per version apply only to that first upload: an upload of a path that is already reserved is not counted again toward them, so it is answered by the reservation, as below, or with `409 file_exists`. The limits count every reserved path, so uploads sent at the same time cannot together go over them. The file is **stored** when an upload of the path succeeds; it is then part of the pending version.
 
 - Uploads are idempotent. If an upload fails or gets no response, the client sends the same upload again (the same path, `Content-Length` and bytes), as many times as needed:
   - if the path is reserved but not stored, the upload stores the file, also while an earlier attempt may still be running, and is answered with `201`;

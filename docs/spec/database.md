@@ -131,14 +131,15 @@ The row is inserted last, so every pending version has a version marker, and a f
 
 The functions are in `src/db/pending-version-files.ts`.
 
-`reserveFile` reserves a path with its size ([Upload a file](api.md#upload-a-file)). It sends one `batch()` of three statements: an insert into `pending_version_files`, a read of the artifact and the pending version, and a read of the path's row. The insert carries the conditions in its `WHERE` clause: the pending row exists and has not expired, the artifact is not in the trash, and the path has no row yet. The result is classified in this order:
+`reserveFile` reserves a path with its size ([Upload a file](api.md#upload-a-file)). It sends one `batch()` of three statements: an insert into `pending_version_files`, a read of the artifact, the pending version and the number and total size of its reservations, and a read of the path's row. The insert carries the conditions in its `WHERE` clause: the pending row exists and has not expired, the artifact is not in the trash, the path has no row yet, the pending version has fewer reservations than the limit on files per version, and the sizes of its reservations and this one together are within the limit per version ([Limits](overview.md#limits)). The result is classified in this order:
 
 1. The artifact does not exist: `not-found`. It is in the trash: `artifact-trashed`. The pending version does not exist or has expired: `not-found`. The state is classified first, so a path reserved earlier in an expired pending version or an artifact in the trash is refused as well.
-2. The path has no row: `Error`. With the conditions above the insert always adds a row when the state is valid, so this is a bug.
-3. The row has another size: `file-exists`, with the reserved size.
-4. Otherwise `ok`, with whether the row is already stored.
+2. The row has another size: `file-exists`, with the reserved size. The row has the same size: `ok`, with whether the row is already stored. A path already reserved is not counted toward the limits again, so these come before them.
+3. The path has no row and the pending version already has as many reservations as the limit on files: `too-many-files`. The sizes of its reservations and this one together are over the limit per version: `version-too-large`. Otherwise `Error`: with the conditions above the insert adds a row when the state is valid and the limits are kept, so this is a bug.
 
-`reserveFile` returns `ok` only after reading the path's row with the size it was given. A path already reserved with the same size gets no new row, so it is counted once.
+`reserveFile` returns `ok` only after reading the path's row with the size it was given. A path already reserved with the same size gets no new row, so it is counted once. The number and total size of the reservations are read in the same `batch()` as the insert, and are used only when the insert added no row, so they are the values the insert checked.
+
+The limit per file does not depend on the database, and is checked by the API before `reserveFile` is called.
 
 `markFileStored` sets `stored_at` of the path's row, keeping the first value when it is already set, and only when the row has the given size. It returns `false` when there is no such row, for example because the version has been registered since and its rows have been deleted.
 
@@ -229,6 +230,7 @@ Restoring D1 also brings back the rows of sessions that were signed out after th
 | Reserved paths are stored in their own table, `pending_version_files`. | Registration needs to know, in the same transaction as its writes, whether every reserved path has been stored and whether paths were reserved after its first check. R2 cannot be read inside a D1 transaction, and one row per path lets the conditions be written in SQL. |
 | `pending_version_files` references `pending_versions` with `ON DELETE CASCADE`. | A reservation means something only while the version is pending. Registration deletes the pending row, which deletes the reservations in the same transaction, and an upload after registration then fails on the foreign key. The files of a registered version are listed from R2. The reconciliation after a restore deletes the reservations together with the pending versions. |
 | `pending_version_files` has no lock column. | Registration refuses to commit while a reservation is not stored or when the number of reservations differs from its first check, so an upload never has to wait for a lock or find one left behind by a failed request. |
+| The limits per version are checked in the `WHERE` clause of the reservation insert, and the reason for a refusal is read in the same `batch()`. | Concurrent reservations are evaluated one after another inside the transaction, so they cannot together go over the limits, and the reason is classified from the values the insert saw. Reading the count before inserting, in another request, would let another reservation come in between. |
 | `pending_version_files` has a `size` column. | It tells an upload sent again from a different file of the same path, and the limits on files and size per version are counted from the reservations, so uploads sent at the same time cannot together go over them. |
 | `sessions` stores only the SHA-256 hash of each session ID. | A copy of the database (a Time Travel restore, an export, a log) cannot be used to sign in. The ID is 256 random bits, so it cannot be found from its hash and no secret key is needed. |
 | `sessions` has an `expires_at` column instead of deriving it from `created_at`. | Changing the overall timeout in the code does not extend sessions that already exist. |

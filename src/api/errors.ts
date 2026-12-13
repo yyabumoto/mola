@@ -26,6 +26,8 @@ export type ApiErrorCode =
   | "newer_version_exists"
   | "length_required"
   | "file_too_large"
+  | "version_too_large"
+  | "too_many_files"
   | "unsupported_media_type"
   | "invalid_field"
   | "invalid_path"

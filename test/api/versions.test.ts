@@ -1,10 +1,15 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import app from "../../src/index";
-import { MAX_FILE_BYTES } from "../../src/limits";
+import {
+  MAX_FILE_BYTES,
+  MAX_VERSION_BYTES,
+  MAX_VERSION_FILES,
+} from "../../src/limits";
 import {
   insertArtifact,
   insertPendingFileRow,
+  insertPendingFileRows,
   insertPendingRow,
   randomArtifactId,
   trashArtifact,
@@ -446,6 +451,57 @@ describe("upload a file", () => {
       413,
       "file_too_large",
     );
+  });
+
+  it("stores the file that makes the limit on files, and answers a new path over it with 422 too_many_files", async () => {
+    const id = await newArtifact();
+    const number = await started(id);
+    await insertPendingFileRows(
+      id,
+      number,
+      MAX_VERSION_FILES - 1,
+      1,
+      Date.now(),
+    );
+    expect((await upload(id, number, "index.html", "<p>1</p>")).status).toBe(
+      201,
+    );
+    await expectError(
+      await upload(id, number, "app.js", "1;"),
+      422,
+      "too_many_files",
+    );
+    expect((await upload(id, number, "index.html", "<p>1</p>")).status).toBe(
+      200,
+    );
+    await expectError(
+      await upload(id, number, "index.html", "<p>22</p>"),
+      409,
+      "file_exists",
+    );
+    expect(await reservedPaths(id)).not.toContain("app.js");
+    expect(await fileKeys(id, number)).toEqual([`${id}/${number}/index.html`]);
+  });
+
+  it("stores the file that makes the limit per version, and answers a new path over it with 413 version_too_large", async () => {
+    const id = await newArtifact();
+    const number = await started(id);
+    await insertPendingFileRows(id, number, 1, MAX_VERSION_BYTES - 8, null);
+    expect((await upload(id, number, "index.html", "<p>1</p>")).status).toBe(
+      201,
+    );
+    await expectError(
+      await upload(id, number, "app.js", "1"),
+      413,
+      "version_too_large",
+    );
+    await expectError(
+      await upload(id, number, "index.html", "<p>22</p>"),
+      409,
+      "file_exists",
+    );
+    expect(await reservedPaths(id)).toEqual(["filler-1.txt", "index.html"]);
+    expect(await fileKeys(id, number)).toEqual([`${id}/${number}/index.html`]);
   });
 });
 

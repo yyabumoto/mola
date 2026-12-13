@@ -8,6 +8,7 @@ import {
 } from "../db/artifacts";
 import { listPendingFiles } from "../db/pending-version-files";
 import { updateVersionNote } from "../db/versions";
+import { MAX_VERSION_BYTES, MAX_VERSION_FILES } from "../limits";
 import {
   registerPendingVersion,
   startVersion,
@@ -121,6 +122,8 @@ type Refusal =
   | "artifact-trashed"
   | "length-mismatch"
   | "file-exists"
+  | "too-many-files"
+  | "version-too-large"
   | "upload-in-progress"
   | "missing-index-html"
   | "newer-version-exists";
@@ -151,6 +154,18 @@ function refusal(reason: Refusal): ApiError {
         409,
         "file_exists",
         "The path is already reserved or stored with another size.",
+      );
+    case "too-many-files":
+      return new ApiError(
+        422,
+        "too_many_files",
+        `The version already has ${MAX_VERSION_FILES} files.`,
+      );
+    case "version-too-large":
+      return new ApiError(
+        413,
+        "version_too_large",
+        `The files of the version would be larger than ${MAX_VERSION_BYTES.toLocaleString("en-US")} bytes together.`,
       );
     case "upload-in-progress":
       return new ApiError(
