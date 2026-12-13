@@ -311,3 +311,116 @@ export async function registerVersion(
     `Registering version ${number} of ${artifactId} inserted nothing, and no reason was found`,
   );
 }
+
+/**
+ * The state of a version number of an artifact. "unused" is a number that has
+ * been allocated and has neither a versions row nor a pending_versions row:
+ * its version was deleted, its start failed, or its start has not inserted
+ * the pending row yet.
+ */
+export type VersionNumberState =
+  | "artifact-not-found"
+  | "not-allocated"
+  | "registered"
+  | "pending"
+  | "unused";
+
+const SELECT_VERSION_NUMBER_STATE = `SELECT a.next_version_number,
+  EXISTS (SELECT 1 FROM versions WHERE artifact_id = ?1 AND number = ?2) AS registered,
+  EXISTS (SELECT 1 FROM pending_versions WHERE artifact_id = ?1 AND number = ?2) AS pending
+FROM artifacts AS a WHERE a.id = ?1`;
+
+interface VersionNumberStateRow {
+  next_version_number: number;
+  registered: number;
+  pending: number;
+}
+
+function toVersionNumberState(
+  row: VersionNumberStateRow | undefined | null,
+  number: number,
+): VersionNumberState {
+  if (row === undefined || row === null) {
+    return "artifact-not-found";
+  }
+  if (row.registered === 1) {
+    return "registered";
+  }
+  if (row.pending === 1) {
+    return "pending";
+  }
+  if (number >= row.next_version_number) {
+    return "not-allocated";
+  }
+  return "unused";
+}
+
+/**
+ * Reads in one query whether the artifact exists, whether the number has been
+ * allocated, and whether it has a versions row or a pending_versions row,
+ * expired or not.
+ */
+export async function getVersionNumberState(
+  db: D1Database,
+  artifactId: string,
+  number: number,
+): Promise<VersionNumberState> {
+  const row = await db
+    .prepare(SELECT_VERSION_NUMBER_STATE)
+    .bind(artifactId, number)
+    .first<VersionNumberStateRow>();
+  return toVersionNumberState(row, number);
+}
+
+export type DeleteVersionRowResult =
+  | { status: "deleted" }
+  | { status: "last-version" }
+  | { status: "absent"; state: Exclude<VersionNumberState, "registered"> };
+
+/**
+ * Deletes the versions row of a registered version and advances the
+ * artifact's updated_at, in one batch, unless it is the artifact's only
+ * registered version. Pending versions do not count.
+ */
+export async function deleteVersionRow(
+  db: D1Database,
+  artifactId: string,
+  number: number,
+  now: number,
+): Promise<DeleteVersionRowResult> {
+  // The update and the delete carry the same condition and are evaluated in
+  // the same transaction, and the update does not change versions, so
+  // updated_at advances only when the row is deleted. Deletions sent at the
+  // same time run one after the other, so the later one finds no other
+  // version and an artifact never loses its last one.
+  const [, deleted, selected] = await db.batch([
+    db
+      .prepare(
+        `UPDATE artifacts SET updated_at = ?3
+         WHERE id = ?1
+           AND EXISTS (SELECT 1 FROM versions WHERE artifact_id = ?1 AND number = ?2)
+           AND EXISTS (SELECT 1 FROM versions WHERE artifact_id = ?1 AND number <> ?2)`,
+      )
+      .bind(artifactId, number, now),
+    db
+      .prepare(
+        `DELETE FROM versions
+         WHERE artifact_id = ?1 AND number = ?2
+           AND EXISTS (SELECT 1 FROM versions WHERE artifact_id = ?1 AND number <> ?2)`,
+      )
+      .bind(artifactId, number),
+    db.prepare(SELECT_VERSION_NUMBER_STATE).bind(artifactId, number),
+  ]);
+  if (deleted.meta.changes === 1) {
+    return { status: "deleted" };
+  }
+  // Nothing was deleted. The read only classifies the result.
+  const state = toVersionNumberState(
+    selected.results[0] as VersionNumberStateRow | undefined,
+    number,
+  );
+  if (state === "registered") {
+    return { status: "last-version" };
+  }
+  return { status: "absent", state };
+}

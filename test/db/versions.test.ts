@@ -2,7 +2,9 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import {
   allocateVersionNumber,
+  deleteVersionRow,
   getRegistrationState,
+  getVersionNumberState,
   registerVersion,
   updateVersionNote,
 } from "../../src/db/versions";
@@ -648,5 +650,120 @@ describe("updateVersionNote", () => {
     expect(
       await updateVersionNote(env.DB, randomArtifactId(), 1, "x", NOW),
     ).toEqual({ ok: false, reason: "not-found" });
+  });
+});
+
+/**
+ * An artifact with updated_at NOW whose numbers 1 to allocated are allocated,
+ * and the given numbers registered.
+ */
+async function artifactWithVersions(
+  allocated: number,
+  registered: number[],
+): Promise<string> {
+  const id = randomArtifactId();
+  await env.DB.prepare(
+    "INSERT INTO artifacts (id, title, next_version_number, created_at, updated_at) VALUES (?1, 'T', ?2, ?3, ?3)",
+  )
+    .bind(id, allocated + 1, NOW)
+    .run();
+  for (const number of registered) {
+    await insertVersion(id, number);
+  }
+  return id;
+}
+
+async function updatedAt(id: string): Promise<unknown> {
+  return env.DB.prepare("SELECT updated_at FROM artifacts WHERE id = ?1")
+    .bind(id)
+    .first("updated_at");
+}
+
+async function registeredNumbers(id: string): Promise<number[]> {
+  const { results } = await env.DB.prepare(
+    "SELECT number FROM versions WHERE artifact_id = ?1 ORDER BY number",
+  )
+    .bind(id)
+    .all<{ number: number }>();
+  return results.map((row) => row.number);
+}
+
+describe("deleteVersionRow", () => {
+  it("deletes one of two registered versions and advances updated_at", async () => {
+    const id = await artifactWithVersions(2, [1, 2]);
+    expect(await deleteVersionRow(env.DB, id, 2, NOW + 1)).toEqual({
+      status: "deleted",
+    });
+    expect(await registeredNumbers(id)).toEqual([1]);
+    expect(await updatedAt(id)).toBe(NOW + 1);
+  });
+
+  it("returns last-version for the only registered version, keeping the row and updated_at, also with a pending version", async () => {
+    const id = await artifactWithVersions(2, [1]);
+    await insertPendingRow(id, 2, NOW, NOW + DAY);
+    expect(await deleteVersionRow(env.DB, id, 1, NOW + 1)).toEqual({
+      status: "last-version",
+    });
+    expect(await registeredNumbers(id)).toEqual([1]);
+    expect(await updatedAt(id)).toBe(NOW);
+  });
+
+  it("returns absent with the state of a number that has no versions row, keeping updated_at", async () => {
+    const id = await artifactWithVersions(5, [1, 2]);
+    await insertPendingRow(id, 3, NOW, NOW + DAY);
+    await insertPendingRow(id, 4, NOW - 2 * DAY, NOW - DAY);
+    expect(await deleteVersionRow(env.DB, id, 2, NOW + 1)).toEqual({
+      status: "deleted",
+    });
+    await env.DB.prepare("UPDATE artifacts SET updated_at = ?2 WHERE id = ?1")
+      .bind(id, NOW)
+      .run();
+    expect(
+      await deleteVersionRow(env.DB, randomArtifactId(), 1, NOW + 2),
+    ).toEqual({ status: "absent", state: "artifact-not-found" });
+    for (const [number, state] of [
+      [3, "pending"],
+      [4, "pending"],
+      [6, "not-allocated"],
+      [99, "not-allocated"],
+      [2, "unused"],
+      [5, "unused"],
+    ] as const) {
+      expect(await deleteVersionRow(env.DB, id, number, NOW + 2)).toEqual({
+        status: "absent",
+        state,
+      });
+    }
+    expect(await updatedAt(id)).toBe(NOW);
+    expect(await registeredNumbers(id)).toEqual([1]);
+  });
+
+  it("deletes one of two versions and refuses the other with last-version when both are deleted at the same time", async () => {
+    const id = await artifactWithVersions(2, [1, 2]);
+    const results = await Promise.all([
+      deleteVersionRow(env.DB, id, 1, NOW + 1),
+      deleteVersionRow(env.DB, id, 2, NOW + 1),
+    ]);
+    expect(results.map((result) => result.status).toSorted()).toEqual([
+      "deleted",
+      "last-version",
+    ]);
+    expect(await registeredNumbers(id)).toHaveLength(1);
+  });
+});
+
+describe("getVersionNumberState", () => {
+  it("tells each state of a number", async () => {
+    const id = await artifactWithVersions(4, [1]);
+    await insertPendingRow(id, 2, NOW, NOW + DAY);
+    await insertPendingRow(id, 3, NOW - 2 * DAY, NOW - DAY);
+    expect(await getVersionNumberState(env.DB, randomArtifactId(), 1)).toBe(
+      "artifact-not-found",
+    );
+    expect(await getVersionNumberState(env.DB, id, 1)).toBe("registered");
+    expect(await getVersionNumberState(env.DB, id, 2)).toBe("pending");
+    expect(await getVersionNumberState(env.DB, id, 3)).toBe("pending");
+    expect(await getVersionNumberState(env.DB, id, 4)).toBe("unused");
+    expect(await getVersionNumberState(env.DB, id, 5)).toBe("not-allocated");
   });
 });

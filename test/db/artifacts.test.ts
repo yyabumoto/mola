@@ -5,6 +5,7 @@ import {
   type ArtifactPosition,
   artifactExists,
   createArtifact,
+  deleteArtifactRow,
   getArtifactWithVersions,
   listArtifacts,
   setVisibility,
@@ -17,7 +18,13 @@ import {
 import { insertPendingVersion } from "../../src/db/pending-versions";
 import { registerVersion, updateVersionNote } from "../../src/db/versions";
 import { createVersionMarker } from "../../src/storage/bundles";
-import { insertArtifact, insertVersion, randomArtifactId } from "../helpers";
+import {
+  insertArtifact,
+  insertPendingFileRow,
+  insertPendingRow,
+  insertVersion,
+  randomArtifactId,
+} from "../helpers";
 
 const NOW = 1_800_000_000_000;
 
@@ -428,6 +435,42 @@ describe("setVisibility", () => {
       visibility: "public",
       updated_at: NOW + 1,
     });
+  });
+});
+
+describe("deleteArtifactRow", () => {
+  async function count(table: string, id: string): Promise<unknown> {
+    return env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM ${table} WHERE ${table === "artifacts" ? "id" : "artifact_id"} = ?1`,
+    )
+      .bind(id)
+      .first("n");
+  }
+
+  it("deletes the artifact with its versions, pending versions and reservations, and returns true", async () => {
+    const id = randomArtifactId();
+    await insertArtifact(id);
+    await insertVersion(id, 1);
+    await insertVersion(id, 2);
+    await insertPendingRow(id, 3, NOW, NOW + 1000);
+    await insertPendingFileRow(id, 3, "index.html", 1, null);
+    const other = randomArtifactId();
+    await insertArtifact(other);
+    await insertVersion(other, 1);
+    expect(await deleteArtifactRow(env.DB, id)).toBe(true);
+    for (const table of [
+      "artifacts",
+      "versions",
+      "pending_versions",
+      "pending_version_files",
+    ]) {
+      expect(await count(table, id)).toBe(0);
+    }
+    expect(await count("versions", other)).toBe(1);
+  });
+
+  it("returns false for a missing artifact", async () => {
+    expect(await deleteArtifactRow(env.DB, randomArtifactId())).toBe(false);
   });
 });
 

@@ -265,6 +265,23 @@ export async function setVisibility(
   );
 }
 
+/**
+ * Deletes the artifact row; its versions, pending versions and reservations
+ * go with it through ON DELETE CASCADE. Returns true when a row was deleted.
+ */
+export async function deleteArtifactRow(
+  db: D1Database,
+  artifactId: string,
+): Promise<boolean> {
+  const result = await db
+    .prepare("DELETE FROM artifacts WHERE id = ?1")
+    .bind(artifactId)
+    .run();
+  // The local D1 counts the rows deleted through the cascade in
+  // meta.changes as well, so only whether it is 0 is checked.
+  return result.meta.changes > 0;
+}
+
 /** Whether the artifact exists. */
 export async function artifactExists(
   db: D1Database,
