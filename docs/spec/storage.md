@@ -44,7 +44,7 @@ R2 accepts one write per second to the same key ([R2 limits](https://developers.
 
 When a call fails, the error is thrown without a retry. A file that was not written can be written by sending the same upload again. A marker whose pending version was never recorded stays, and its number becomes a [gap](database.md#gaps). Objects are not deleted only because the database has no matching version ([Notes for follow-up designs](platform.md#notes-for-follow-up-designs)).
 
-Starting a version checks that the artifact exists before it writes anything to R2, and an upload checks the artifact and the pending version when it reserves its path, before it writes the file ([Pending versions](database.md#pending-versions)).
+Starting a version checks that the artifact exists before it writes anything to R2, and an upload checks the artifact and the pending version when it reserves its path, before it writes the file ([Pending versions](database.md#pending-versions)). A start or an upload that passed its check can still write after the artifact or the version has been deleted; it then reads the database again and deletes what it wrote ([Deleting](database.md#deleting) in database.md).
 
 ## Reading
 
@@ -78,8 +78,10 @@ With N objects under the prefix, F of them files and M version markers, the numb
 
 Rules for callers:
 
-- A version's files are deleted only for a registered version.
-- If deletion and writing overlap despite these rules, files without a version marker can remain: files written after `deleteVersionFiles` listed the version stay, and `deleteArtifactFiles` can delete the marker of a new version while its files remain in R2 after the artifact is gone.
+- A version's files are deleted after its row has been deleted, or, for a number that has no row, after a second check that finds it neither registered nor pending ([Deleting](database.md#deleting) in database.md).
+- An artifact's objects are deleted after its row has been deleted, or when it has no row.
+- A start or an upload that writes after the deletion has listed the objects deletes what it wrote, so deletion and writing may overlap. An object remains only when its writer fails between writing and reading the database; it is not served, and sending the deletion again removes it.
+- A marker is deleted only together with its artifact, or by the start that created it when its artifact has been deleted, so a version with files never loses its marker while the artifact exists.
 
 ## Direct uploads with presigned URLs
 
@@ -112,10 +114,10 @@ Version markers are kept in R2, independently of D1, and record which version nu
 | `createVersionMarker`, `putVersionFile`, `listVersionFiles` and the deletion functions, `deleteVersionFilePaths` and `deleteVersionMarker` included, throw `TypeError` for invalid arguments; `getFile` returns `null`. | User input is validated at registration, so invalid arguments to the former are bugs in the caller, and a malformed ID must not turn into a broader prefix. `getFile` receives values from `/raw/` URLs, where a malformed ID means an artifact that does not exist. |
 | File bodies are `ArrayBuffer`, `ArrayBufferView`, string or `Blob`, not `ReadableStream`. | R2 `put()` does not accept a stream of unknown length, and a file of at most 10 MB fits in the 128 MB of an isolate. If reading uploads into memory costs too much CPU time on Workers Free, a stream of known length (such as a request body with `Content-Length`) can be accepted as well. |
 | One file is written per call. | Each upload is its own request ([Adding a version](api.md#adding-a-version)), so the R2 calls per invocation stay the same whatever the number of files in the version. |
-| A failed start leaves its marker in place, and the number becomes a gap. | Objects are not deleted only because the database has no matching version, and a failed cleanup would add more states. |
+| A failed start leaves its marker in place, and the number becomes a gap; a start refused because its artifact was deleted deletes its marker. | The marker records that the number has been used, which keeps the number from being reused while its artifact exists, also after a database restore, and a failed cleanup would add more states. A deleted artifact leaves nothing in R2, and its numbers can no longer be allocated, so deleting the marker cannot let a number be used twice. |
 | Deletion lists every key first and deletes afterwards. | Paging with cursors through a set of keys that does not change is documented behaviour. Deleting while paging relies on undocumented cursor behaviour, listing again from the start after each batch re-reads the markers kept to the end and stops making progress with 1,000 or more versions, and `startAfter` is not documented for R2. An artifact has at most a few thousand keys, which fit in memory. |
 | `deleteArtifactFiles` deletes every file before any marker. | Deleting in key order can leave a version with files but no marker after a failure. Deleting version by version would also keep the markers, but needs a list and a delete per version. Deleting all files first takes about `2 × N / 1000` calls for the whole artifact. |
-| Overlapping deletion and writing are prevented by rules for callers, not by locking in R2. | R2 has no locking, and a marker meaning “being deleted” would leave a race between checking it and writing. |
+| Overlapping deletion and writing are resolved by the order of each side, not by locking in R2. | R2 has no locking, and a marker meaning “being deleted” would leave a race between checking it and writing. The deletion deletes the rows before listing, and the writer reads the rows after writing, so every object written for a deleted version or artifact is deleted by one of them ([Deleting](database.md#deleting) in database.md). |
 | Presigned PUT URLs are used only if a signed `If-None-Match: *` is enforced. | With only a short expiry, anyone holding a URL could overwrite a registered version's files until it expires, which breaks “An existing version's files are never overwritten” in [Storage layout](overview.md#storage-layout). |
 | A version marker is created when the version is started, not with its first file. | The number is known to be unused in storage before it is returned to the client, so a number used before a database restore is skipped at once ([Start a version](api.md#start-a-version)). |
 | `createVersionMarker` returns a branded `NewVersionMarker`, not a boolean. | The value proves that the number has never been used in storage. Recording a pending version requires it, so a deleted or registered number, whose marker remains, can never become pending again ([Pending versions](database.md#pending-versions)). |

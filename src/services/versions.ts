@@ -7,13 +7,17 @@ import {
 import {
   allocateVersionNumber,
   getRegistrationState,
+  getVersionNumberState,
   type RegisterVersionResult,
   registerVersion,
   registrationOutcome,
+  type VersionNumberState,
 } from "../db/versions";
 import { extractTitle } from "../html/title";
 import {
   createVersionMarker,
+  deleteVersionFilePaths,
+  deleteVersionMarker,
   type FileEntry,
   getFile,
   putVersionFile,
@@ -47,11 +51,23 @@ export async function startVersion(
       continue;
     }
     const pending = await insertPendingVersion(db, marker, now);
-    if (pending === null) {
-      // The artifact existed above, so it has been deleted since.
+    if (pending !== null) {
+      return { ok: true, pending };
+    }
+    // The artifact existed above. If it has been deleted since, its deletion
+    // may have listed its objects before the marker was created, so the
+    // marker is deleted here. The marker has no files, as the number never
+    // had a pending row, and a deleted artifact gets no more numbers.
+    if (
+      (await getVersionNumberState(db, artifactId, number)) ===
+      "artifact-not-found"
+    ) {
+      await deleteVersionMarker(bucket, artifactId, number);
       return { ok: false, reason: "not-found" };
     }
-    return { ok: true, pending };
+    throw new Error(
+      `Recording version ${number} of ${artifactId} as pending inserted nothing, and the artifact exists`,
+    );
   }
 }
 
@@ -109,6 +125,11 @@ export async function uploadVersionFile(
         // Markers are deleted only with their artifact.
         return { ok: false, reason: "not-found" };
       case "gone":
+        // A file is deleted only after its version or artifact has been
+        // deleted. Nothing was written, so there is nothing to delete.
+        if (isDeleted(await getVersionNumberState(db, artifactId, number))) {
+          return { ok: false, reason: "not-found" };
+        }
         throw new Error(
           `${artifactId}/${number}/${path} was refused as existing but no longer exists`,
         );
@@ -122,13 +143,27 @@ export async function uploadVersionFile(
         }
     }
   }
-  // false means the version was registered after another attempt of this
-  // path stored it. Whether this attempt wrote the object or not, that object
-  // is the registered file.
   if (!(await markFileStored(db, artifactId, number, path, size, now))) {
+    // The reservation is gone: the version has been registered, or the
+    // version or the artifact has been deleted. A deletion that listed the
+    // objects before this write did not see the object, so this upload
+    // deletes the object it created. When the version is registered, the
+    // object is its file, whether this attempt or another one recorded it,
+    // and is kept.
+    if (
+      put.ok &&
+      isDeleted(await getVersionNumberState(db, artifactId, number))
+    ) {
+      await deleteVersionFilePaths(bucket, artifactId, number, [path]);
+    }
     return { ok: false, reason: "not-found" };
   }
   return { ok: true, created: true, file };
+}
+
+/** Whether the number can never be pending or registered again. */
+function isDeleted(state: VersionNumberState): boolean {
+  return state === "artifact-not-found" || state === "unused";
 }
 
 /**
@@ -157,6 +192,12 @@ export async function registerPendingVersion(
   if (artifact.title === DEFAULT_TITLE && !artifact.hasVersions) {
     const index = await getFile(bucket, artifactId, number, "index.html");
     if (index === null) {
+      // The artifact may have been deleted since the first check.
+      const again = await getRegistrationState(db, artifactId, number, now);
+      const reason = registrationOutcome(again, state.fileCount);
+      if (reason !== null) {
+        return reason;
+      }
       throw new Error(
         `index.html of version ${number} of ${artifactId} is recorded as stored but is not in R2`,
       );
