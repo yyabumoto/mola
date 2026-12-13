@@ -46,7 +46,7 @@ Every response under `/manage/`, and `/manage` itself, carries:
 |---|---|
 | `Content-Security-Policy` | `default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'` |
 | `X-Robots-Tag` | `noindex` |
-| `Cache-Control` | `public, max-age=31536000, immutable` for the hashed files under `/manage/assets/`; `no-cache` for everything else, including `index.html`, the fallback to it and files without a hash |
+| `Cache-Control` | `public, max-age=31536000, immutable` for every path under `/manage/assets/`, where the hashed files are; `no-cache` for every other path, including `index.html`, the fallback to it and files without a hash |
 
 The Content-Security-Policy:
 
@@ -62,6 +62,7 @@ The Content-Security-Policy:
 - `img-src` and `font-src` do not allow `data:` URIs. The build therefore never inlines images or fonts as `data:` URIs ([Source and build](#source-and-build)).
 - `'self'` includes `/raw/`, where the artifacts' content is served on the same origin. The sandbox of `/raw/` ([Isolation](overview.md#isolation)) takes effect only when a file is opened as a document. A script or a stylesheet from `/raw/` loaded by an admin UI page runs or applies with the admin UI's origin, so `script-src 'self'` and `style-src 'self'` do not stop an HTML injection into the admin UI from using an artifact's JS or CSS. A path cannot be added to `'self'`, and a source with a path needs the host name. To make up for this, `/raw/` must not serve its files as scripts or styles to documents on the registry's own origin, while still serving them as documents in frames and to the artifacts' own requests from their opaque origin.
 - `index.html` and its fallback have fixed URLs, so the browser revalidates them on every load and picks up a new deploy. The hashed files never change their content.
+- The rule is chosen by path, so a request for a file under `/manage/assets/` that does not exist gets the fallback `index.html` cached as immutable. This does no harm: a hashed file name is never reused for other content, so that URL never becomes a valid file later.
 
 ## Source and build
 
