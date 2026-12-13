@@ -14,9 +14,9 @@ export interface PendingVersion {
  * Records a pending version for a number whose version marker the caller has
  * just created. A marker is created only once per number, and every
  * registered or deleted version has one, so the number has never been used.
- * Returns null without writing when the artifact does not exist, is in the
- * trash, has not allocated the number, or already has a pending or registered
- * version with it.
+ * Returns null without writing when the artifact does not exist, has not
+ * allocated the number, or already has a pending or registered version with
+ * it.
  */
 export async function insertPendingVersion(
   db: D1Database,
@@ -34,7 +34,6 @@ export async function insertPendingVersion(
        SELECT id, ?2, ?3, ?4
        FROM artifacts
        WHERE id = ?1
-         AND trashed_at IS NULL
          AND ?2 < next_version_number
          AND NOT EXISTS (SELECT 1 FROM pending_versions WHERE artifact_id = ?1 AND number = ?2)
          AND NOT EXISTS (SELECT 1 FROM versions WHERE artifact_id = ?1 AND number = ?2)`,
@@ -49,12 +48,11 @@ export async function insertPendingVersion(
 
 export type PendingVersionLookup =
   | { status: "pending"; pending: PendingVersion }
-  | { status: "not-found" }
-  | { status: "artifact-trashed" };
+  | { status: "not-found" };
 
 /**
  * Whether a number can receive files: it has a pending version that has not
- * expired at now, and the artifact is not in the trash.
+ * expired at now.
  */
 export async function getPendingVersion(
   db: D1Database,
@@ -64,28 +62,11 @@ export async function getPendingVersion(
 ): Promise<PendingVersionLookup> {
   const row = await db
     .prepare(
-      `SELECT a.trashed_at, p.created_at, p.expires_at
-       FROM artifacts AS a
-       LEFT JOIN pending_versions AS p ON p.artifact_id = a.id AND p.number = ?2
-       WHERE a.id = ?1`,
+      "SELECT created_at, expires_at FROM pending_versions WHERE artifact_id = ?1 AND number = ?2",
     )
     .bind(artifactId, number)
-    .first<{
-      trashed_at: number | null;
-      created_at: number | null;
-      expires_at: number | null;
-    }>();
-  if (row === null) {
-    return { status: "not-found" };
-  }
-  if (row.trashed_at !== null) {
-    return { status: "artifact-trashed" };
-  }
-  if (
-    row.created_at === null ||
-    row.expires_at === null ||
-    row.expires_at <= now
-  ) {
+    .first<{ created_at: number; expires_at: number }>();
+  if (row === null || row.expires_at <= now) {
     return { status: "not-found" };
   }
   return {

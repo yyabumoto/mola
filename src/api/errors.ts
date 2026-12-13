@@ -21,7 +21,6 @@ export type ApiErrorCode =
   | "passkey_required"
   | "not_found"
   | "method_not_allowed"
-  | "artifact_trashed"
   | "no_versions"
   | "file_exists"
   | "upload_in_progress"

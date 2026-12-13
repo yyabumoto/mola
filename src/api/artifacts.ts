@@ -29,7 +29,6 @@ import {
   parsePagination,
   parseQuery,
   parseTextField,
-  parseTrashed,
   readJsonObject,
   rejectUnknownMembers,
   versionNumberParam,
@@ -41,13 +40,12 @@ const artifacts = new Hono<AppEnv>();
 const METADATA_MEMBERS = ["title", "description"] as const;
 
 artifacts.get("/", async (c) => {
-  const query = parseQuery(c, ["trashed", "limit", "cursor"]);
-  const trashed = parseTrashed(query);
-  const { limit, after } = parsePagination(query, trashed);
-  const page = await listArtifacts(c.env.DB, { trashed, limit, after });
+  const query = parseQuery(c, ["limit", "cursor"]);
+  const { limit, after } = parsePagination(query);
+  const page = await listArtifacts(c.env.DB, { limit, after });
   return c.json({
     artifacts: page.artifacts.map(artifactResource),
-    nextCursor: page.next === null ? null : encodeCursor(trashed, page.next),
+    nextCursor: page.next === null ? null : encodeCursor(page.next),
   });
 });
 
@@ -106,13 +104,6 @@ artifacts.patch("/:id", async (c) => {
   }
   const result = await updateArtifact(c.env.DB, id, changes, Date.now());
   if (!result.ok) {
-    if (result.reason === "artifact-trashed") {
-      throw new ApiError(
-        409,
-        "artifact_trashed",
-        "The artifact is in the trash.",
-      );
-    }
     throw new ApiError(404, "not_found", "The artifact does not exist.");
   }
   return c.json(artifactResource(result.artifact));
@@ -122,7 +113,6 @@ artifacts.all("/:id", methodNotAllowed(["GET", "HEAD", "PATCH"]));
 
 type Refusal =
   | "not-found"
-  | "artifact-trashed"
   | "length-mismatch"
   | "file-exists"
   | "too-many-files"
@@ -140,12 +130,6 @@ function refusal(reason: Refusal): ApiError {
         404,
         "not_found",
         "The artifact or version does not exist.",
-      );
-    case "artifact-trashed":
-      return new ApiError(
-        409,
-        "artifact_trashed",
-        "The artifact is in the trash.",
       );
     case "length-mismatch":
       return new ApiError(

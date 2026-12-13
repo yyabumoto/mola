@@ -198,7 +198,7 @@ The admin session and the registry API live on the same domain as the artifact c
 
 | Target | Behavior |
 |---|---|
-| Artifact | Soft delete (trash). Hidden from viewers even if public. Restorable for 30 days, then permanently deleted. No versions can be added while it is in the trash. |
+| Artifact | Permanent and immediate. Its metadata, every version and every file are deleted, even if it is public. Cache is purged. |
 | Version | Permanent and immediate (intended for removing leaked secrets). Cache is purged. The number is not reused. Deleting the latest version makes the previous one the latest. Deleting the last remaining version is not allowed; delete the artifact instead. |
 
 ## Authentication

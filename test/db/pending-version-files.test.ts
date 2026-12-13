@@ -12,7 +12,6 @@ import {
   insertPendingFileRows,
   insertPendingRow,
   randomArtifactId,
-  trashArtifact,
 } from "../helpers";
 
 const NOW = 1_800_000_000_000;
@@ -126,25 +125,7 @@ describe("reserveFile", () => {
     expect(await rows(id)).toEqual([]);
   });
 
-  it("returns artifact-trashed without a row for an artifact in the trash", async () => {
-    const id = await artifactWithPending();
-    await trashArtifact(id);
-    expect(await reserveFile(env.DB, id, 1, "a.html", 1, NOW)).toEqual({
-      ok: false,
-      reason: "artifact-trashed",
-    });
-    expect(await rows(id)).toEqual([]);
-  });
-
   it("returns the state's reason even when the path is already reserved", async () => {
-    const trashed = await artifactWithPending();
-    await insertPendingFileRow(trashed, 1, "a.html", 1, null);
-    await trashArtifact(trashed);
-    expect(await reserveFile(env.DB, trashed, 1, "a.html", 1, NOW)).toEqual({
-      ok: false,
-      reason: "artifact-trashed",
-    });
-
     const expired = await artifactWithPending();
     await insertPendingFileRow(expired, 1, "a.html", 1, null);
     expect(
@@ -289,12 +270,6 @@ describe("reserveFile within the limits per version", () => {
     expect(
       await reserveFile(env.DB, expired, 1, "new.html", 1, NOW + DAY),
     ).toEqual({ ok: false, reason: "not-found" });
-    const trashed = await withFiles(MAX_VERSION_FILES);
-    await trashArtifact(trashed);
-    expect(await reserveFile(env.DB, trashed, 1, "new.html", 1, NOW)).toEqual({
-      ok: false,
-      reason: "artifact-trashed",
-    });
   });
 
   it("reserves one of concurrent new paths at the last place under the limit on files", async () => {
@@ -418,16 +393,6 @@ describe("listPendingFiles", () => {
     });
     expect(await listPendingFiles(env.DB, id, 1, NOW + DAY)).toEqual({
       status: "not-found",
-    });
-  });
-
-  it("lists the files of an artifact in the trash", async () => {
-    const id = await artifactWithPending();
-    await insertPendingFileRow(id, 1, "index.html", 10, NOW);
-    await trashArtifact(id);
-    expect(await listPendingFiles(env.DB, id, 1, NOW)).toMatchObject({
-      status: "ok",
-      files: [{ path: "index.html", size: 10 }],
     });
   });
 });

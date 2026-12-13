@@ -13,10 +13,8 @@ import {
 import {
   insertArtifact,
   insertPendingFileRow,
-  insertPendingRow,
   insertVersion,
   randomArtifactId,
-  trashArtifact,
 } from "../helpers";
 
 const NOW = 1_800_000_000_000;
@@ -64,15 +62,6 @@ describe("insertPendingVersion", () => {
     expect(await pendingRows(id)).toEqual([
       { number: 1, created_at: NOW, expires_at: NOW + DAY },
     ]);
-  });
-
-  it("returns null without inserting a row for an artifact in the trash", async () => {
-    const id = randomArtifactId();
-    await insertArtifact(id);
-    const marker = await newMarker(id);
-    await trashArtifact(id);
-    expect(await insertPendingVersion(env.DB, marker, NOW)).toBeNull();
-    expect(await pendingRows(id)).toEqual([]);
   });
 
   it("returns null for a missing artifact", async () => {
@@ -203,17 +192,6 @@ describe("getPendingVersion", () => {
       .run();
     expect(await getPendingVersion(env.DB, id, number, NOW + 2)).toEqual({
       status: "not-found",
-    });
-  });
-
-  it("returns artifact-trashed for an artifact in the trash even with an unexpired row", async () => {
-    const id = randomArtifactId();
-    await insertArtifact(id);
-    await allocateVersionNumber(env.DB, id);
-    await insertPendingRow(id, 1, NOW, NOW + DAY);
-    await trashArtifact(id);
-    expect(await getPendingVersion(env.DB, id, 1, NOW + 1)).toEqual({
-      status: "artifact-trashed",
     });
   });
 

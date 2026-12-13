@@ -1,4 +1,4 @@
-import { DEFAULT_TITLE, getArtifactState } from "../db/artifacts";
+import { artifactExists, DEFAULT_TITLE } from "../db/artifacts";
 import { markFileStored, reserveFile } from "../db/pending-version-files";
 import {
   insertPendingVersion,
@@ -21,7 +21,7 @@ import {
 
 export type StartVersionResult =
   | { ok: true; pending: PendingVersion }
-  | { ok: false; reason: "not-found" | "artifact-trashed" };
+  | { ok: false; reason: "not-found" };
 
 /** Starts a version: allocates a number never used in storage and records it as pending. */
 export async function startVersion(
@@ -30,14 +30,10 @@ export async function startVersion(
   artifactId: string,
   now: number,
 ): Promise<StartVersionResult> {
-  // Checked before anything is allocated or written to R2, so an artifact in
-  // the trash gets no new objects that permanent deletion would have to race.
-  const state = await getArtifactState(db, artifactId);
-  if (state === "not-found") {
+  // Checked before anything is allocated or written to R2, so a deleted
+  // artifact gets no new objects.
+  if (!(await artifactExists(db, artifactId))) {
     return { ok: false, reason: "not-found" };
-  }
-  if (state === "trashed") {
-    return { ok: false, reason: "artifact-trashed" };
   }
   for (;;) {
     const number = await allocateVersionNumber(db, artifactId);
@@ -52,9 +48,8 @@ export async function startVersion(
     }
     const pending = await insertPendingVersion(db, marker, now);
     if (pending === null) {
-      // The artifact was not in the trash above, so it has been moved there
-      // since. The number and the marker become a gap.
-      return { ok: false, reason: "artifact-trashed" };
+      // The artifact existed above, so it has been deleted since.
+      return { ok: false, reason: "not-found" };
     }
     return { ok: true, pending };
   }
@@ -66,7 +61,6 @@ export type UploadVersionFileResult =
       ok: false;
       reason:
         | "not-found"
-        | "artifact-trashed"
         | "length-mismatch"
         | "too-many-files"
         | "version-too-large";
@@ -90,10 +84,9 @@ export async function uploadVersionFile(
   readBody: () => Promise<ArrayBuffer>,
   now: number,
 ): Promise<UploadVersionFileResult> {
-  // The trash and the expiry are checked here only. An upload whose
-  // reservation succeeded goes on to write its file even if the artifact is
-  // moved to the trash or the version expires meanwhile; registration checks
-  // both again when it commits.
+  // The expiry is checked here only. An upload whose reservation succeeded
+  // goes on to write its file even if the version expires meanwhile;
+  // registration checks it again when it commits.
   const reserved = await reserveFile(db, artifactId, number, path, size, now);
   if (!reserved.ok) {
     return reserved;

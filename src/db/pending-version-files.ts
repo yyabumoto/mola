@@ -6,11 +6,7 @@ export type ReserveFileResult =
   | { ok: true; alreadyStored: boolean }
   | {
       ok: false;
-      reason:
-        | "not-found"
-        | "artifact-trashed"
-        | "too-many-files"
-        | "version-too-large";
+      reason: "not-found" | "too-many-files" | "version-too-large";
     }
   | { ok: false; reason: "file-exists"; size: number };
 
@@ -32,8 +28,8 @@ export async function reserveFile(
   now: number,
 ): Promise<ReserveFileResult> {
   // The insert checks the state and the limits in its WHERE clause, so a
-  // reservation is never added to an expired pending version or an artifact
-  // in the trash, and reservations made at the same time cannot together go
+  // reservation is never added to an expired pending version, and
+  // reservations made at the same time cannot together go
   // over the limits. NOT EXISTS is used because INSERT OR IGNORE also
   // ignores CHECK violations.
   const [, state, reservation] = await db.batch([
@@ -42,10 +38,8 @@ export async function reserveFile(
         `INSERT INTO pending_version_files (artifact_id, number, path, size, stored_at)
          SELECT p.artifact_id, p.number, ?3, ?4, NULL
          FROM pending_versions AS p
-         JOIN artifacts AS a ON a.id = p.artifact_id
          WHERE p.artifact_id = ?1 AND p.number = ?2
            AND p.expires_at > ?5
-           AND a.trashed_at IS NULL
            AND NOT EXISTS (SELECT 1 FROM pending_version_files WHERE artifact_id = ?1 AND number = ?2 AND path = ?3)
            AND (SELECT COUNT(*) < ?6 AND COALESCE(SUM(size), 0) + ?4 <= ?7
                 FROM pending_version_files WHERE artifact_id = ?1 AND number = ?2)`,
@@ -63,7 +57,7 @@ export async function reserveFile(
     // insert, so they are the values the insert checked.
     db
       .prepare(
-        `SELECT a.trashed_at, p.expires_at, f.file_count, f.total_size
+        `SELECT p.expires_at, f.file_count, f.total_size
          FROM artifacts AS a
          LEFT JOIN pending_versions AS p ON p.artifact_id = a.id AND p.number = ?2
          CROSS JOIN (SELECT COUNT(*) AS file_count, COALESCE(SUM(size), 0) AS total_size
@@ -78,23 +72,19 @@ export async function reserveFile(
       .bind(artifactId, number, path),
   ]);
   // The state is classified before the reservation, so an existing
-  // reservation of an expired version or an artifact in the trash does not
-  // lead to a write.
+  // reservation of an expired version does not lead to a write.
   const stateRow = state.results[0] as
     | {
-        trashed_at: number | null;
         expires_at: number | null;
         file_count: number;
         total_size: number;
       }
     | undefined;
-  if (stateRow === undefined) {
-    return { ok: false, reason: "not-found" };
-  }
-  if (stateRow.trashed_at !== null) {
-    return { ok: false, reason: "artifact-trashed" };
-  }
-  if (stateRow.expires_at === null || stateRow.expires_at <= now) {
+  if (
+    stateRow === undefined ||
+    stateRow.expires_at === null ||
+    stateRow.expires_at <= now
+  ) {
     return { ok: false, reason: "not-found" };
   }
   const row = reservation.results[0] as
@@ -154,7 +144,6 @@ export type PendingFilesLookup =
 /**
  * Lists the stored files and the reservations not stored of a pending version
  * that has not expired at now, each in the order of the paths' UTF-8 bytes.
- * An artifact in the trash is listed as well.
  */
 export async function listPendingFiles(
   db: D1Database,

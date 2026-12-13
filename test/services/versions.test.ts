@@ -25,7 +25,6 @@ import {
   insertPendingFileRow,
   insertPendingFileRows,
   randomArtifactId,
-  trashArtifact,
 } from "../helpers";
 
 const NOW = 1_800_000_000_000;
@@ -109,36 +108,24 @@ describe("startVersion", () => {
     });
   });
 
-  it("returns artifact-trashed for an artifact in the trash without using a number, a row or an R2 object", async () => {
-    const id = randomArtifactId();
-    await insertArtifact(id);
-    await trashArtifact(id);
-    expect(await startVersion(env.DB, env.BUCKET, id, NOW)).toEqual({
-      ok: false,
-      reason: "artifact-trashed",
-    });
-    expect(await nextVersionNumber(id)).toBe(1);
-    expect(await pendingNumbers(id)).toEqual([]);
-    expect(await keysOf(id)).toEqual([]);
-  });
-
-  it("returns artifact-trashed when the artifact is moved to the trash after the check, leaving only the version marker", async () => {
+  it("returns not-found when the artifact row is deleted after the number is allocated", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
     // allocateVersionNumber is the only caller of batch in startVersion.
     const db = wrap(env.DB, {
       batch: async <T>(statements: D1PreparedStatement[]) => {
         const results = await env.DB.batch<T>(statements);
-        await trashArtifact(id);
+        await env.DB.prepare("DELETE FROM artifacts WHERE id = ?1")
+          .bind(id)
+          .run();
         return results;
       },
     });
     expect(await startVersion(db, env.BUCKET, id, NOW)).toEqual({
       ok: false,
-      reason: "artifact-trashed",
+      reason: "not-found",
     });
     expect(await pendingNumbers(id)).toEqual([]);
-    expect(await keysOf(id)).toEqual([`${id}/1`]);
   });
 
   it("rethrows an error from creating the version marker without creating a row", async () => {
@@ -464,7 +451,7 @@ describe("uploadVersionFile", () => {
     expect(await stored(id, number, "index.html")).toBe("<p>1</p>");
   });
 
-  it("returns the reason without writing to R2 for a missing artifact, an expired version and an artifact in the trash", async () => {
+  it("returns the reason without writing to R2 for a missing artifact and an expired version", async () => {
     expect(
       await upload(randomArtifactId(), 1, "index.html", "<p>1</p>"),
     ).toEqual({ ok: false, reason: "not-found" });
@@ -477,15 +464,6 @@ describe("uploadVersionFile", () => {
     ).toEqual({ ok: false, reason: "not-found" });
     expect(await keysOf(expired.id)).toEqual([
       `${expired.id}/${expired.number}`,
-    ]);
-
-    const trashed = await artifactWithStarted();
-    await trashArtifact(trashed.id);
-    expect(
-      await upload(trashed.id, trashed.number, "index.html", "<p>1</p>"),
-    ).toEqual({ ok: false, reason: "artifact-trashed" });
-    expect(await keysOf(trashed.id)).toEqual([
-      `${trashed.id}/${trashed.number}`,
     ]);
   });
 
@@ -568,37 +546,6 @@ describe("uploadVersionFile", () => {
     expect(puts).toBe(0);
     expect(reads).toBe(0);
     expect(await stored(id, number, "index.html")).toBeNull();
-  });
-
-  it("stores the file of an upload whose path was reserved before the artifact was moved to the trash, and refuses later uploads", async () => {
-    const { id, number } = await artifactWithStarted();
-    const result = await uploadVersionFile(
-      env.DB,
-      env.BUCKET,
-      id,
-      number,
-      "index.html",
-      8,
-      async () => {
-        await trashArtifact(id);
-        return bytes("<p>1</p>");
-      },
-      NOW,
-    );
-    expect(result).toMatchObject({ ok: true, created: true });
-    expect(await stored(id, number, "index.html")).toBe("<p>1</p>");
-
-    expect(await upload(id, number, "index.html", "<p>1</p>")).toEqual({
-      ok: false,
-      reason: "artifact-trashed",
-    });
-    expect(await upload(id, number, "app.js", "1;")).toEqual({
-      ok: false,
-      reason: "artifact-trashed",
-    });
-    expect((await keysOf(id)).toSorted()).toEqual(
-      [`${id}/${number}`, `${id}/${number}/index.html`].toSorted(),
-    );
   });
 
   it("stores the body of one of two concurrent uploads of the same path and answers both with 201", async () => {

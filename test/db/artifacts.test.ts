@@ -3,19 +3,21 @@ import { describe, expect, it } from "vitest";
 import {
   type Artifact,
   type ArtifactPosition,
+  artifactExists,
   createArtifact,
-  getArtifactState,
   getArtifactWithVersions,
   listArtifacts,
   setVisibility,
   updateArtifact,
 } from "../../src/db/artifacts";
 import {
-  insertArtifact,
-  insertVersion,
-  randomArtifactId,
-  trashArtifact,
-} from "../helpers";
+  markFileStored,
+  reserveFile,
+} from "../../src/db/pending-version-files";
+import { insertPendingVersion } from "../../src/db/pending-versions";
+import { registerVersion, updateVersionNote } from "../../src/db/versions";
+import { createVersionMarker } from "../../src/storage/bundles";
+import { insertArtifact, insertVersion, randomArtifactId } from "../helpers";
 
 const NOW = 1_800_000_000_000;
 
@@ -29,16 +31,12 @@ async function artifactRow(
     .first();
 }
 
-/** Inserts an artifact row with the given times. */
-async function insertArtifactAt(
-  id: string,
-  updatedAt: number,
-  trashedAt: number | null = null,
-): Promise<void> {
+/** Inserts an artifact row with the given time. */
+async function insertArtifactAt(id: string, updatedAt: number): Promise<void> {
   await env.DB.prepare(
-    "INSERT INTO artifacts (id, title, created_at, updated_at, trashed_at) VALUES (?1, 'T', ?2, ?2, ?3)",
+    "INSERT INTO artifacts (id, title, created_at, updated_at) VALUES (?1, 'T', ?2, ?2)",
   )
-    .bind(id, updatedAt, trashedAt)
+    .bind(id, updatedAt)
     .run();
 }
 
@@ -52,22 +50,18 @@ function descending(ids: string[]): string[] {
  * been listed, and returns their IDs in the order listed. Each test uses its
  * own range of times, so other tests' artifacts are left out.
  */
-async function listFrom(
-  floor: number,
-  trashed: boolean,
-  limit: number,
-): Promise<string[]> {
+async function listFrom(floor: number, limit: number): Promise<string[]> {
   const ids: string[] = [];
   let after: ArtifactPosition | null = null;
   for (;;) {
     const page: { artifacts: Artifact[]; next: ArtifactPosition | null } =
-      await listArtifacts(env.DB, { trashed, limit, after });
+      await listArtifacts(env.DB, { limit, after });
     for (const artifact of page.artifacts) {
-      const time = trashed ? artifact.trashedAt : artifact.updatedAt;
-      if ((time as number) < floor) {
+      const time = artifact.updatedAt;
+      if (time < floor) {
         return ids;
       }
-      if ((time as number) < floor + 1000) {
+      if (time < floor + 1000) {
         ids.push(artifact.id);
       }
     }
@@ -93,7 +87,6 @@ describe("createArtifact", () => {
       latestVersion: null,
       createdAt: NOW,
       updatedAt: NOW,
-      trashedAt: null,
     });
     expect(await artifactRow(artifact.id)).toEqual({
       title: "Report",
@@ -151,25 +144,11 @@ describe("listArtifacts", () => {
       await insertArtifactAt(id, base + 1);
     }
     await insertArtifactAt(newest, base + 2);
-    expect(await listFrom(base, false, 100)).toEqual([
+    expect(await listFrom(base, 100)).toEqual([
       newest,
       ...descending(same),
       older,
     ]);
-  });
-
-  it("lists only artifacts in the trash by trashed_at with trashed: true, and none of them otherwise", async () => {
-    const base = 8_000_000_000_000_000;
-    const first = randomArtifactId();
-    const second = randomArtifactId();
-    const active = randomArtifactId();
-    // The trashed artifacts have the latest updated_at, so they would be
-    // first in the list without trashed.
-    await insertArtifactAt(first, base + 10, base);
-    await insertArtifactAt(second, base + 10, base + 1);
-    await insertArtifactAt(active, base);
-    expect(await listFrom(base, true, 100)).toEqual([second, first]);
-    expect(await listFrom(base, false, 100)).toEqual([active]);
   });
 
   it("returns every artifact exactly once across pages, also when equal times cross a page boundary", async () => {
@@ -183,7 +162,7 @@ describe("listArtifacts", () => {
       expected.push(...descending(ids));
     }
     for (const limit of [1, 2, 4, 5]) {
-      expect(await listFrom(base, false, limit)).toEqual(expected);
+      expect(await listFrom(base, limit)).toEqual(expected);
     }
   });
 
@@ -195,7 +174,6 @@ describe("listArtifacts", () => {
     }
     // Starts just after base + 1, past the other tests' later artifacts.
     const first = await listArtifacts(env.DB, {
-      trashed: false,
       limit: 1,
       after: { time: base + 1, id: "00000000000000000000" },
     });
@@ -203,7 +181,6 @@ describe("listArtifacts", () => {
     expect(first.next).toEqual({ time: base, id: ids[0] });
 
     const second = await listArtifacts(env.DB, {
-      trashed: false,
       limit: 1,
       after: first.next,
     });
@@ -212,7 +189,6 @@ describe("listArtifacts", () => {
     const oldest = randomArtifactId();
     await insertArtifactAt(oldest, 1);
     const last = await listArtifacts(env.DB, {
-      trashed: false,
       limit: 1,
       after: { time: 2, id: "00000000000000000000" },
     });
@@ -231,7 +207,6 @@ describe("listArtifacts", () => {
     await insertVersion(withVersions, 1);
     await insertVersion(withVersions, 3);
     const { artifacts } = await listArtifacts(env.DB, {
-      trashed: false,
       limit: 2,
       after: { time: base + 2, id: "00000000000000000000" },
     });
@@ -260,15 +235,6 @@ describe("getArtifactWithVersions", () => {
       createdAt: expect.any(Number),
       updatedAt: expect.any(Number),
     });
-  });
-
-  it("returns an artifact in the trash", async () => {
-    const id = randomArtifactId();
-    await insertArtifact(id);
-    await trashArtifact(id);
-    const result = await getArtifactWithVersions(env.DB, id);
-    expect(result?.artifact.trashedAt).toEqual(expect.any(Number));
-    expect(result?.versions).toEqual([]);
   });
 
   it("returns null for a missing artifact", async () => {
@@ -362,17 +328,6 @@ describe("updateArtifact", () => {
       await updateArtifact(env.DB, randomArtifactId(), { title: "A" }, NOW),
     ).toEqual({ ok: false, reason: "not-found" });
   });
-
-  it("returns artifact-trashed and leaves the row unchanged for an artifact in the trash", async () => {
-    const id = await created();
-    await trashArtifact(id);
-    const before = await artifactRow(id);
-    expect(await updateArtifact(env.DB, id, { title: "A" }, NOW + 1)).toEqual({
-      ok: false,
-      reason: "artifact-trashed",
-    });
-    expect(await artifactRow(id)).toEqual(before);
-  });
 });
 
 describe("setVisibility", () => {
@@ -410,7 +365,6 @@ describe("setVisibility", () => {
         latestVersion: 3,
         createdAt: NOW,
         updatedAt: NOW + 1,
-        trashedAt: null,
       },
     });
     expect(await artifactRow(id)).toEqual(
@@ -465,35 +419,6 @@ describe("setVisibility", () => {
     }
   });
 
-  it("returns artifact-trashed when an artifact in the trash is made public, and makes a public one in the trash private", async () => {
-    const id = await created();
-    await trashArtifact(id);
-    const before = await artifactRow(id);
-    expect(await setVisibility(env.DB, id, "public", NOW + 1)).toEqual({
-      ok: false,
-      reason: "artifact-trashed",
-    });
-    expect(await artifactRow(id)).toEqual(before);
-
-    await makePublic(id);
-    const result = await setVisibility(env.DB, id, "private", NOW + 1);
-    expect(result.ok && result.artifact.visibility).toBe("private");
-    expect(await artifactRow(id)).toEqual({
-      ...before,
-      visibility: "private",
-      updated_at: NOW + 1,
-    });
-  });
-
-  it("returns artifact-trashed when an artifact in the trash without versions is made public", async () => {
-    const id = await created([]);
-    await trashArtifact(id);
-    expect(await setVisibility(env.DB, id, "public", NOW + 1)).toEqual({
-      ok: false,
-      reason: "artifact-trashed",
-    });
-  });
-
   it("changes no other column", async () => {
     const id = await created();
     const before = await artifactRow(id);
@@ -506,24 +431,88 @@ describe("setVisibility", () => {
   });
 });
 
-describe("getArtifactState", () => {
-  it("returns active for an artifact not in the trash", async () => {
+describe("artifactExists", () => {
+  it("returns true for an existing artifact", async () => {
     const id = randomArtifactId();
     await insertArtifact(id);
-    expect(await getArtifactState(env.DB, id)).toBe("active");
+    expect(await artifactExists(env.DB, id)).toBe(true);
   });
 
-  it("returns trashed for an artifact in the trash", async () => {
+  it("returns false for a missing artifact and a malformed ID", async () => {
+    expect(await artifactExists(env.DB, randomArtifactId())).toBe(false);
+    expect(await artifactExists(env.DB, "not-an-id")).toBe(false);
+  });
+});
+
+describe("an artifact whose trashed_at is not NULL", () => {
+  // No code writes trashed_at; such a row is made only by hand.
+  async function insertWithTrashedAt(updatedAt: number): Promise<string> {
     const id = randomArtifactId();
-    await insertArtifact(id);
-    await trashArtifact(id);
-    expect(await getArtifactState(env.DB, id)).toBe("trashed");
+    await env.DB.prepare(
+      "INSERT INTO artifacts (id, title, created_at, updated_at, trashed_at) VALUES (?1, 'T', ?2, ?2, ?2)",
+    )
+      .bind(id, updatedAt)
+      .run();
+    return id;
+  }
+
+  it("is listed and read like any other artifact", async () => {
+    const base = 4_000_000_000_000_000;
+    const id = await insertWithTrashedAt(base);
+    expect(await listFrom(base, 100)).toEqual([id]);
+    const found = await getArtifactWithVersions(env.DB, id);
+    expect(found?.artifact).toEqual({
+      id,
+      title: "T",
+      description: null,
+      visibility: "private",
+      latestVersion: null,
+      createdAt: base,
+      updatedAt: base,
+    });
+    expect(await artifactExists(env.DB, id)).toBe(true);
   });
 
-  it("returns not-found for a missing artifact and a malformed ID", async () => {
-    expect(await getArtifactState(env.DB, randomArtifactId())).toBe(
-      "not-found",
+  it("can be updated, made public and private, and have its version note updated", async () => {
+    const id = await insertWithTrashedAt(NOW);
+    await insertVersion(id, 1);
+    expect((await updateArtifact(env.DB, id, { title: "A" }, NOW + 1)).ok).toBe(
+      true,
     );
-    expect(await getArtifactState(env.DB, "not-an-id")).toBe("not-found");
+    expect((await setVisibility(env.DB, id, "public", NOW + 2)).ok).toBe(true);
+    expect((await setVisibility(env.DB, id, "private", NOW + 3)).ok).toBe(true);
+    expect((await updateVersionNote(env.DB, id, 1, "n", NOW + 4)).ok).toBe(
+      true,
+    );
+  });
+
+  it("can start, reserve, store and register a version", async () => {
+    const id = await insertWithTrashedAt(NOW);
+    await env.DB.prepare(
+      "UPDATE artifacts SET next_version_number = 2 WHERE id = ?1",
+    )
+      .bind(id)
+      .run();
+    const marker = await createVersionMarker(env.BUCKET, id, 1);
+    expect(marker).not.toBeNull();
+    expect(
+      await insertPendingVersion(
+        env.DB,
+        marker as NonNullable<typeof marker>,
+        NOW,
+      ),
+    ).not.toBeNull();
+    expect(await reserveFile(env.DB, id, 1, "index.html", 3, NOW + 1)).toEqual({
+      ok: true,
+      alreadyStored: false,
+    });
+    expect(await markFileStored(env.DB, id, 1, "index.html", 3, NOW + 1)).toBe(
+      true,
+    );
+    const registered = await registerVersion(env.DB, id, 1, null, NOW + 2, {
+      fileCount: 1,
+      title: null,
+    });
+    expect(registered.ok).toBe(true);
   });
 });
