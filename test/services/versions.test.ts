@@ -548,6 +548,25 @@ describe("uploadVersionFile", () => {
     expect(await stored(id, number, "index.html")).toBeNull();
   });
 
+  it("returns not-found without writing or throwing when the version marker is deleted after the reservation", async () => {
+    const { id, number } = await artifactWithStarted();
+    const result = await uploadVersionFile(
+      env.DB,
+      env.BUCKET,
+      id,
+      number,
+      "index.html",
+      8,
+      async () => {
+        await env.BUCKET.delete(`${id}/${number}`);
+        return bytes("<p>1</p>");
+      },
+      NOW,
+    );
+    expect(result).toEqual({ ok: false, reason: "not-found" });
+    expect(await keysOf(id)).toEqual([]);
+  });
+
   it("stores the body of one of two concurrent uploads of the same path and answers both with 201", async () => {
     const { id, number } = await artifactWithStarted();
     let arrived = 0;

@@ -103,12 +103,24 @@ export async function uploadVersionFile(
   }
 
   const put = await putVersionFile(bucket, artifactId, number, path, body);
-  // An existing object of the same size was written by an earlier attempt
-  // of this upload that could not record it.
-  if (!put.ok && put.file.size !== size) {
-    throw new Error(
-      `${artifactId}/${number}/${path} exists in R2 with ${put.file.size} bytes, but it is reserved with ${size}`,
-    );
+  if (!put.ok) {
+    switch (put.reason) {
+      case "no-marker":
+        // Markers are deleted only with their artifact.
+        return { ok: false, reason: "not-found" };
+      case "gone":
+        throw new Error(
+          `${artifactId}/${number}/${path} was refused as existing but no longer exists`,
+        );
+      case "file-exists":
+        // An existing object of the same size was written by an earlier
+        // attempt of this upload that could not record it.
+        if (put.file.size !== size) {
+          throw new Error(
+            `${artifactId}/${number}/${path} exists in R2 with ${put.file.size} bytes, but it is reserved with ${size}`,
+          );
+        }
+    }
   }
   // false means the version was registered after another attempt of this
   // path stored it. Whether this attempt wrote the object or not, that object

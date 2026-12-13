@@ -148,7 +148,7 @@ The limit per file does not depend on the database, and is checked by the API be
 1. `reserveFile` reserves the path. If it does not return `ok`, the upload ends without reading the body.
 2. If the path is already stored, the upload ends without writing to R2.
 3. The body is read. If its length differs from the reserved size, the upload ends; the path stays reserved and not stored.
-4. `putVersionFile` writes the file to R2 create-only ([Writing a version](storage.md#writing-a-version)). An existing object of the reserved size was written by an earlier attempt of the same upload, and the upload goes on; an existing object of another size is a bug and throws `Error`.
+4. `putVersionFile` writes the file to R2 create-only ([Writing a version](storage.md#writing-a-version)). If the version marker no longer exists, the artifact has been deleted, and the upload is refused as `not-found` without writing. An existing object of the reserved size was written by an earlier attempt of the same upload, and the upload goes on; an existing object of another size is a bug and throws `Error`.
 5. `markFileStored` records the path as stored. If the path has no reservation any more, the version has been registered since and the upload is refused as `not-found`.
 
 This order keeps every registered version complete in R2:

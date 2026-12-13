@@ -27,9 +27,9 @@ A version is written while it is pending ([Adding a version](api.md#adding-a-ver
 `putVersionFile(bucket, artifactId, version, path, body)` writes one file:
 
 1. It validates the arguments: the artifact ID format, a version number that is a positive safe integer, a path that follows the [file path](overview.md#file-paths) rules and has an [allowed type](overview.md#file-types), and a body that is an `ArrayBuffer`, an `ArrayBufferView`, a string or a `Blob`. If any check fails, it throws `TypeError` without calling R2. User input is validated before this point, so an invalid argument here is a bug in the caller.
-2. It reads the version marker with `head`. If there is none, it throws `Error` and writes nothing. Every pending version has a marker ([Pending versions](database.md#pending-versions)), so a missing marker is a bug in the caller.
+2. It reads the version marker with `head`. If there is none, it returns `{ ok: false, reason: "no-marker" }` and writes nothing. Every pending version has a marker ([Pending versions](database.md#pending-versions)), and markers are deleted only when the artifact is deleted, so a missing marker means that the artifact has been deleted while the upload was running.
 3. It writes the file with `If-None-Match: *` and with `httpMetadata.contentType` set from the path, and returns `{ ok: true, file }` with the path and size.
-4. If the key already exists, `put` returns `null` and nothing is written. It reads the existing object with `head` and returns `{ ok: false, reason: "file-exists", file }` with its size, so the caller can tell an upload sent again from a different file ([Upload a file](api.md#upload-a-file)).
+4. If the key already exists, `put` returns `null` and nothing is written. It reads the existing object with `head` and returns `{ ok: false, reason: "file-exists", file }` with its size, so the caller can tell an upload sent again from a different file ([Upload a file](api.md#upload-a-file)). If the object has been deleted between the `put` and the `head`, it returns `{ ok: false, reason: "gone" }`. A file is deleted only by the deletion of its version or artifact, or by a writer after that deletion ([Deleting](#deleting)), so the caller reads the database to tell such a deletion from a bug ([Reserving and storing files](database.md#reserving-and-storing-files)).
 
 `putVersionFile` does not look at the database. The caller writes a file only for a path it has reserved in a pending version, and keeps registration from completing until an object exists for every reserved key, through the record of reservations in `pending_version_files` ([Reserving and storing files](database.md#reserving-and-storing-files)). A write sent again for a path can still be running when the version is registered; it is create-only and the key already exists, so it creates no object. Neither the marker nor the create-only write tells a pending version from a deleted one: both have a marker, and a deleted version's file keys no longer exist.
 
@@ -58,12 +58,14 @@ Starting a version checks that the artifact exists before it writes anything to 
 
 ## Deleting
 
-- `deleteVersionFiles(bucket, artifactId, version)` deletes every file under `<artifact-id>/<version>/` and keeps the version marker.
-- `deleteArtifactFiles(bucket, artifactId)` deletes every object under `<artifact-id>/`, version markers included.
+- `deleteVersionFiles(bucket, artifactId, version)` deletes every file under `<artifact-id>/<version>/` and keeps the version marker. It returns the number of keys it deleted.
+- `deleteArtifactFiles(bucket, artifactId)` deletes every object under `<artifact-id>/`, version markers included. It returns the number of keys it deleted.
+- `deleteVersionFilePaths(bucket, artifactId, version, paths)` deletes the given files of a version, in batches of at most 1,000 keys. It is used to delete the files listed before a second check, and the file an upload has just written.
+- `deleteVersionMarker(bucket, artifactId, version)` deletes a version marker. It is used only by a start whose artifact has been deleted, for the marker it has just created.
 
-Both throw `TypeError` for a malformed artifact ID or version number, so a malformed value never turns into a broader prefix.
+All of them throw `TypeError` for a malformed artifact ID or version number, and `deleteVersionFilePaths` also for an empty path, so a malformed value never turns into a broader prefix or the marker key.
 
-Both work in two phases:
+`deleteVersionFiles` and `deleteArtifactFiles` work in two phases:
 
 1. **List**: list every key under the prefix, following list cursors, without deleting anything. How R2 treats a cursor that points past deleted keys is not documented, so deletion never pages through a prefix it is deleting from.
 2. **Delete**: delete the keys in batches of at most 1,000, the most `delete()` accepts in one call ([Workers API reference](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/)). `deleteArtifactFiles` first deletes every file (a key with a `/` after `<artifact-id>/`), and deletes the version markers only after every file has been deleted.
@@ -107,7 +109,7 @@ Version markers are kept in R2, independently of D1, and record which version nu
 | Text types are served with `charset=utf-8`; JSON and SVG are not. | Without a charset, a UTF-8 HTML file without `<meta charset>` can be decoded with another encoding. The charset in the HTTP header takes precedence over `<meta>`, so bundles must be written in UTF-8. JSON has no charset parameter (RFC 8259). |
 | The path rules are enforced by the storage functions on both writing and reading. | R2 does not normalise keys. Keys containing `..` or `//` cannot be addressed through `/raw/` URLs and could point outside the extraction directory of the export zip. |
 | The path length limit is a fixed 986 bytes. | A path can be checked on its own, with the same function at registration, and a key stays within 1,024 bytes for any version number. |
-| `createVersionMarker`, `putVersionFile`, `listVersionFiles` and the deletion functions throw `TypeError` for invalid arguments; `getFile` returns `null`. | User input is validated at registration, so invalid arguments to the former are bugs in the caller, and a malformed ID must not turn into a broader prefix. `getFile` receives values from `/raw/` URLs, where a malformed ID means an artifact that does not exist. |
+| `createVersionMarker`, `putVersionFile`, `listVersionFiles` and the deletion functions, `deleteVersionFilePaths` and `deleteVersionMarker` included, throw `TypeError` for invalid arguments; `getFile` returns `null`. | User input is validated at registration, so invalid arguments to the former are bugs in the caller, and a malformed ID must not turn into a broader prefix. `getFile` receives values from `/raw/` URLs, where a malformed ID means an artifact that does not exist. |
 | File bodies are `ArrayBuffer`, `ArrayBufferView`, string or `Blob`, not `ReadableStream`. | R2 `put()` does not accept a stream of unknown length, and a file of at most 10 MB fits in the 128 MB of an isolate. If reading uploads into memory costs too much CPU time on Workers Free, a stream of known length (such as a request body with `Content-Length`) can be accepted as well. |
 | One file is written per call. | Each upload is its own request ([Adding a version](api.md#adding-a-version)), so the R2 calls per invocation stay the same whatever the number of files in the version. |
 | A failed start leaves its marker in place, and the number becomes a gap. | Objects are not deleted only because the database has no matching version, and a failed cleanup would add more states. |
@@ -117,6 +119,6 @@ Version markers are kept in R2, independently of D1, and record which version nu
 | Presigned PUT URLs are used only if a signed `If-None-Match: *` is enforced. | With only a short expiry, anyone holding a URL could overwrite a registered version's files until it expires, which breaks “An existing version's files are never overwritten” in [Storage layout](overview.md#storage-layout). |
 | A version marker is created when the version is started, not with its first file. | The number is known to be unused in storage before it is returned to the client, so a number used before a database restore is skipped at once ([Start a version](api.md#start-a-version)). |
 | `createVersionMarker` returns a branded `NewVersionMarker`, not a boolean. | The value proves that the number has never been used in storage. Recording a pending version requires it, so a deleted or registered number, whose marker remains, can never become pending again ([Pending versions](database.md#pending-versions)). |
-| `putVersionFile` checks the version marker before writing. | A file is never written under a number that was never started in storage, even if the caller passes a wrong number. |
+| `putVersionFile` checks the version marker before writing. | A file is never written under a number that was never started in storage, even if the caller passes a wrong number. A missing marker is reported as `no-marker`, because the artifact may have been deleted while the upload was running. |
 | `putVersionFile` returns the existing file's size when the key exists. | An upload sent again after its response was lost is told apart from a different file of the same path by the size ([Upload a file](api.md#upload-a-file)). |
 | The storage functions are plain functions that take the R2 binding. | This matches the database code in `src/db/`. |
