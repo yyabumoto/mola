@@ -125,6 +125,23 @@ The functions are in `src/db/pending-versions.ts` and `src/db/versions.ts`. Each
 
 The row is inserted last, so every pending version has a version marker, and a failure after step 1 leaves at most an allocated number and a marker, which become a gap. If the artifact is moved to the trash after step 1, step 4 inserts nothing and starting is refused; the number and the marker become a gap. Such a marker is written during the same request as the move, long before the artifact can be permanently deleted ([Deleting](storage.md#deleting)).
 
+### Reserving and storing files
+
+The functions are in `src/db/pending-version-files.ts`.
+
+`reserveFile` reserves a path with its size ([Upload a file](api.md#upload-a-file)). It sends one `batch()` of three statements: an insert into `pending_version_files`, a read of the artifact and the pending version, and a read of the path's row. The insert carries the conditions in its `WHERE` clause: the pending row exists and has not expired, the artifact is not in the trash, and the path has no row yet. The result is classified in this order:
+
+1. The artifact does not exist: `not-found`. It is in the trash: `artifact-trashed`. The pending version does not exist or has expired: `not-found`. The state is classified first, so a path reserved earlier in an expired pending version or an artifact in the trash is refused as well.
+2. The path has no row: `Error`. With the conditions above the insert always adds a row when the state is valid, so this is a bug.
+3. The row has another size: `file-exists`, with the reserved size.
+4. Otherwise `ok`, with whether the row is already stored.
+
+`reserveFile` returns `ok` only after reading the path's row with the size it was given. A path already reserved with the same size gets no new row, so it is counted once.
+
+`markFileStored` sets `stored_at` of the path's row, keeping the first value when it is already set, and only when the row has the given size. It returns `false` when there is no such row, for example because the version has been registered since and its rows have been deleted.
+
+`listPendingFiles` reads the pending version and its rows in one `batch()`, ordered by path. It returns the stored rows and the rows not stored separately, or `not-found` when the pending version does not exist or has expired. It does not look at the trash: a pending version of an artifact in the trash is listed, as reading an artifact in the trash is allowed ([Endpoints](api.md#endpoints)).
+
 ### Registering
 
 `registerVersion` sends one `batch()` that inserts the `versions` row, advances `artifacts.updated_at` and deletes the `pending_versions` row. The insert carries the conditions of registration in its `WHERE` clause: the pending row exists and has not expired, the artifact is not in the trash, and no version with a higher number exists. The update and the delete apply only when the insert has added the row. The checks and the writes are therefore one transaction, and concurrent registrations of the same number register it once.
