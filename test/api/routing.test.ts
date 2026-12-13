@@ -22,6 +22,22 @@ describe("paths that match no endpoint", () => {
   });
 });
 
+describe("query parameters on sign-out", () => {
+  it.each(["/session", "/sessions"])(
+    "answers DELETE %s?x=1 with 400 and keeps the session",
+    async (path) => {
+      const id = await createSessionCookie();
+      const response = await request("DELETE", `${path}?x=1`, sameOrigin(id));
+      expect(response.status).toBe(400);
+      const { error } = await errorBody(response);
+      expect([error.code, error.field]).toEqual(["invalid_request", "x"]);
+      expect(response.headers.get("Set-Cookie")).toBeNull();
+      const after = await request("DELETE", "/session", sameOrigin(id));
+      expect(after.status).toBe(204);
+    },
+  );
+});
+
 describe("methods a path does not accept", () => {
   it.each([
     ["GET", "/session"],

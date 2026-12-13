@@ -11,7 +11,7 @@ import {
 import type { AppEnv } from "../types";
 import artifacts from "./artifacts";
 import { ApiError, apiError } from "./errors";
-import { methodNotAllowed } from "./requests";
+import { methodNotAllowed, parseQuery } from "./requests";
 
 const api = new Hono<AppEnv>();
 
@@ -65,6 +65,7 @@ api.use("*", async (c, next) => {
 });
 
 api.delete("/session", async (c) => {
+  parseQuery(c, []);
   await endSession(c);
   return c.body(null, 204);
 });
@@ -72,6 +73,7 @@ api.delete("/session", async (c) => {
 api.all("/session", methodNotAllowed(["DELETE"]));
 
 api.delete("/sessions", async (c) => {
+  parseQuery(c, []);
   await endAllSessions(c);
   return c.body(null, 204);
 });

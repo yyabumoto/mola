@@ -37,6 +37,7 @@ artifacts.get("/", async (c) => {
 });
 
 artifacts.post("/", async (c) => {
+  parseQuery(c, []);
   const body = await readJsonObject(c);
   rejectUnknownMembers(body, METADATA_MEMBERS);
   const title = Object.hasOwn(body, "title")
@@ -58,6 +59,7 @@ artifacts.all("/", methodNotAllowed(["GET", "HEAD", "POST"]));
 
 artifacts.get("/:id", async (c) => {
   const id = artifactIdParam(c);
+  parseQuery(c, []);
   const found = await getArtifactWithVersions(c.env.DB, id);
   if (found === null) {
     throw new ApiError(404, "not_found", "The artifact does not exist.");
@@ -70,6 +72,7 @@ artifacts.get("/:id", async (c) => {
 
 artifacts.patch("/:id", async (c) => {
   const id = artifactIdParam(c);
+  parseQuery(c, []);
   const body = await readJsonObject(c);
   rejectUnknownMembers(body, METADATA_MEMBERS);
   const changes: { title?: string; description?: string | null } = {};

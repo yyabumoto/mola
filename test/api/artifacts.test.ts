@@ -524,6 +524,84 @@ describe("PATCH /artifacts/<id>", () => {
   });
 });
 
+describe("query parameters not defined for the endpoint", () => {
+  it("answers POST /artifacts?x=1 with 400", async () => {
+    const response = await request(
+      "POST",
+      "/artifacts?x=1",
+      json(),
+      '{"title":"Query"}',
+    );
+    await expectError(response, 400, "invalid_request", "x");
+  });
+
+  it("answers GET /artifacts/<id>?x=1 with 400 for an artifact that exists", async () => {
+    const { id } = await created();
+    await expectError(
+      await request("GET", `/artifacts/${id}?x=1`, sameOrigin(session)),
+      400,
+      "invalid_request",
+      "x",
+    );
+  });
+
+  it("answers PATCH /artifacts/<id>?x=1 with 400 and leaves the artifact unchanged", async () => {
+    const { id } = await created({ title: "Report" });
+    await expectError(
+      await patch(`${id}?x=1`, '{"title":"Final"}'),
+      400,
+      "invalid_request",
+      "x",
+    );
+    const fetched = await request(
+      "GET",
+      `/artifacts/${id}`,
+      sameOrigin(session),
+    );
+    expect(((await fetched.json()) as ArtifactBody).title).toBe("Report");
+  });
+
+  it("checks the query before whether the artifact exists, and after the ID's format", async () => {
+    await expectError(
+      await request(
+        "GET",
+        `/artifacts/${randomArtifactId()}?x=1`,
+        sameOrigin(session),
+      ),
+      400,
+      "invalid_request",
+      "x",
+    );
+    await expectError(
+      await patch(`${randomArtifactId()}?x=1`, '{"title":"A"}'),
+      400,
+      "invalid_request",
+      "x",
+    );
+    await expectError(
+      await patch("not-an-id?x=1", '{"title":"A"}'),
+      404,
+      "not_found",
+    );
+  });
+
+  it("checks the query before the body", async () => {
+    const { id } = await created();
+    await expectError(
+      await patch(`${id}?x=1`, "{"),
+      400,
+      "invalid_request",
+      "x",
+    );
+    await expectError(
+      await request("POST", "/artifacts?x=1", sameOrigin(session), "{"),
+      400,
+      "invalid_request",
+      "x",
+    );
+  });
+});
+
 describe("methods and paths", () => {
   it.each([
     ["DELETE", `/artifacts/${randomArtifactId()}`, "GET, HEAD, PATCH"],
