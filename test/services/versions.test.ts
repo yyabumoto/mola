@@ -8,6 +8,7 @@ import {
 } from "../../src/db/artifacts";
 import { getPendingVersion } from "../../src/db/pending-versions";
 import { registerVersion } from "../../src/db/versions";
+import { MAX_VERSION_BYTES, MAX_VERSION_FILES } from "../../src/limits";
 import {
   registerPendingVersion,
   startVersion,
@@ -22,6 +23,7 @@ import {
 import {
   insertArtifact,
   insertPendingFileRow,
+  insertPendingFileRows,
   randomArtifactId,
   trashArtifact,
 } from "../helpers";
@@ -485,6 +487,52 @@ describe("uploadVersionFile", () => {
     expect(await keysOf(trashed.id)).toEqual([
       `${trashed.id}/${trashed.number}`,
     ]);
+  });
+
+  it.each([
+    { reason: "too-many-files", files: MAX_VERSION_FILES, size: 1 },
+    // One byte over the limit with the upload of 8 bytes below.
+    { reason: "version-too-large", files: 1, size: MAX_VERSION_BYTES - 7 },
+  ])(
+    "returns $reason for a new path over the limits without reading the body or writing to R2",
+    async ({ reason, files, size }) => {
+      const { id, number } = await artifactWithStarted();
+      await insertPendingFileRows(id, number, files, size, NOW);
+      let puts = 0;
+      const bucket = bucketBeforeFilePut(async () => {
+        puts++;
+      });
+      let reads = 0;
+      const result = await uploadVersionFile(
+        env.DB,
+        bucket,
+        id,
+        number,
+        "index.html",
+        8,
+        async () => {
+          reads++;
+          return bytes("<p>1</p>");
+        },
+        NOW,
+      );
+      expect(result).toEqual({ ok: false, reason });
+      expect(puts).toBe(0);
+      expect(reads).toBe(0);
+      expect(await keysOf(id)).toEqual([`${id}/${number}`]);
+    },
+  );
+
+  it("stores the file of a path reserved but not stored at the limit on files", async () => {
+    const { id, number } = await artifactWithStarted();
+    await insertPendingFileRows(id, number, MAX_VERSION_FILES - 1, 1, NOW);
+    await insertPendingFileRow(id, number, "index.html", 8, null);
+    expect(await upload(id, number, "index.html", "<p>1</p>")).toEqual({
+      ok: true,
+      created: true,
+      file: { path: "index.html", size: 8 },
+    });
+    expect(await stored(id, number, "index.html")).toBe("<p>1</p>");
   });
 
   it("throws without reading the body or writing to R2 when no reservation was recorded", async () => {

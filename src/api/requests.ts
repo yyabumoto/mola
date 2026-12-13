@@ -1,6 +1,7 @@
 import type { Context, Handler } from "hono";
 import { isArtifactId } from "../artifact-ids";
 import type { ArtifactPosition } from "../db/artifacts";
+import { MAX_FILE_BYTES } from "../limits";
 import { contentTypeFor, isValidFilePath } from "../storage/files";
 import { ApiError, apiError } from "./errors";
 
@@ -281,6 +282,17 @@ export function parseContentLength(c: Context): number {
     );
   }
   return length;
+}
+
+/** Answers 413 file_too_large when size is larger than the limit per file. */
+export function checkFileSize(size: number): void {
+  if (size > MAX_FILE_BYTES) {
+    throw new ApiError(
+      413,
+      "file_too_large",
+      `The file is larger than ${MAX_FILE_BYTES.toLocaleString("en-US")} bytes.`,
+    );
+  }
 }
 
 /** The trashed query parameter: "true" or "false", false when absent. */

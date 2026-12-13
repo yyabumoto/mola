@@ -75,8 +75,8 @@ Why this format:
 
 | Item | Limit |
 |---|---|
-| Size per file | 10 MB |
-| Size per version (whole bundle) | 25 MB |
+| Size per file | 10 MB (10,000,000 bytes) |
+| Size per version (whole bundle) | 25 MB (25,000,000 bytes) |
 | Files per version | 200 |
 | Title | 200 characters |
 | Description | 2,000 characters |

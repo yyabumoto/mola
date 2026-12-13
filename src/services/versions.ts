@@ -62,7 +62,15 @@ export async function startVersion(
 
 export type UploadVersionFileResult =
   | { ok: true; created: boolean; file: FileEntry }
-  | { ok: false; reason: "not-found" | "artifact-trashed" | "length-mismatch" }
+  | {
+      ok: false;
+      reason:
+        | "not-found"
+        | "artifact-trashed"
+        | "length-mismatch"
+        | "too-many-files"
+        | "version-too-large";
+    }
   | { ok: false; reason: "file-exists"; size: number };
 
 /**

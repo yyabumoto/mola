@@ -1,17 +1,27 @@
+import { MAX_VERSION_BYTES, MAX_VERSION_FILES } from "../limits";
 import type { FileEntry } from "../storage/bundles";
 import type { PendingVersion } from "./pending-versions";
 
 export type ReserveFileResult =
   | { ok: true; alreadyStored: boolean }
-  | { ok: false; reason: "not-found" | "artifact-trashed" }
+  | {
+      ok: false;
+      reason:
+        | "not-found"
+        | "artifact-trashed"
+        | "too-many-files"
+        | "version-too-large";
+    }
   | { ok: false; reason: "file-exists"; size: number };
 
 /**
  * Reserves a path of a pending version with size. A path already reserved
- * with the same size gets no new row. Returns ok only after reading the
- * path's reservation and finding that size, so a caller that writes to R2 on
- * ok never writes without a reservation. Throws Error when the pending version
- * can receive files but the path has no reservation.
+ * with the same size gets no new row. A new path is reserved only within the
+ * limits on files and size per version; a path already reserved is not
+ * counted again. Returns ok only after reading the path's reservation and
+ * finding that size, so a caller that writes to R2 on ok never writes without
+ * a reservation. Throws Error when the pending version can receive the file
+ * but the path has no reservation.
  */
 export async function reserveFile(
   db: D1Database,
@@ -21,10 +31,11 @@ export async function reserveFile(
   size: number,
   now: number,
 ): Promise<ReserveFileResult> {
-  // The insert checks the state in its WHERE clause, so a reservation is
-  // never added to an expired pending version or an artifact in the trash.
-  // NOT EXISTS is used because INSERT OR IGNORE also ignores CHECK
-  // violations.
+  // The insert checks the state and the limits in its WHERE clause, so a
+  // reservation is never added to an expired pending version or an artifact
+  // in the trash, and reservations made at the same time cannot together go
+  // over the limits. NOT EXISTS is used because INSERT OR IGNORE also
+  // ignores CHECK violations.
   const [, state, reservation] = await db.batch([
     db
       .prepare(
@@ -35,14 +46,28 @@ export async function reserveFile(
          WHERE p.artifact_id = ?1 AND p.number = ?2
            AND p.expires_at > ?5
            AND a.trashed_at IS NULL
-           AND NOT EXISTS (SELECT 1 FROM pending_version_files WHERE artifact_id = ?1 AND number = ?2 AND path = ?3)`,
+           AND NOT EXISTS (SELECT 1 FROM pending_version_files WHERE artifact_id = ?1 AND number = ?2 AND path = ?3)
+           AND (SELECT COUNT(*) < ?6 AND COALESCE(SUM(size), 0) + ?4 <= ?7
+                FROM pending_version_files WHERE artifact_id = ?1 AND number = ?2)`,
       )
-      .bind(artifactId, number, path, size, now),
+      .bind(
+        artifactId,
+        number,
+        path,
+        size,
+        now,
+        MAX_VERSION_FILES,
+        MAX_VERSION_BYTES,
+      ),
+    // The count and the total are read in the same transaction as the
+    // insert, so they are the values the insert checked.
     db
       .prepare(
-        `SELECT a.trashed_at, p.expires_at
+        `SELECT a.trashed_at, p.expires_at, f.file_count, f.total_size
          FROM artifacts AS a
          LEFT JOIN pending_versions AS p ON p.artifact_id = a.id AND p.number = ?2
+         CROSS JOIN (SELECT COUNT(*) AS file_count, COALESCE(SUM(size), 0) AS total_size
+                     FROM pending_version_files WHERE artifact_id = ?1 AND number = ?2) AS f
          WHERE a.id = ?1`,
       )
       .bind(artifactId, number),
@@ -56,7 +81,12 @@ export async function reserveFile(
   // reservation of an expired version or an artifact in the trash does not
   // lead to a write.
   const stateRow = state.results[0] as
-    | { trashed_at: number | null; expires_at: number | null }
+    | {
+        trashed_at: number | null;
+        expires_at: number | null;
+        file_count: number;
+        total_size: number;
+      }
     | undefined;
   if (stateRow === undefined) {
     return { ok: false, reason: "not-found" };
@@ -70,7 +100,15 @@ export async function reserveFile(
   const row = reservation.results[0] as
     | { size: number; stored_at: number | null }
     | undefined;
+  // The limits are reasons only for a path without a reservation: a path
+  // already reserved is not counted again toward them.
   if (row === undefined) {
+    if (stateRow.file_count >= MAX_VERSION_FILES) {
+      return { ok: false, reason: "too-many-files" };
+    }
+    if (stateRow.total_size + size > MAX_VERSION_BYTES) {
+      return { ok: false, reason: "version-too-large" };
+    }
     throw new Error(
       `Reserving ${JSON.stringify(path)} in version ${number} of ${artifactId} added no row, and no reason was found`,
     );

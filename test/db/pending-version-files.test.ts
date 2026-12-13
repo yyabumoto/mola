@@ -5,9 +5,11 @@ import {
   markFileStored,
   reserveFile,
 } from "../../src/db/pending-version-files";
+import { MAX_VERSION_BYTES, MAX_VERSION_FILES } from "../../src/limits";
 import {
   insertArtifact,
   insertPendingFileRow,
+  insertPendingFileRows,
   insertPendingRow,
   randomArtifactId,
   trashArtifact,
@@ -169,6 +171,172 @@ describe("reserveFile", () => {
       reserveFile(dbWithoutReservations(), id, 1, "index.html", 10, NOW),
     ).rejects.toThrow(Error);
     expect(await rows(id)).toEqual([]);
+  });
+});
+
+describe("reserveFile within the limits per version", () => {
+  async function count(id: string): Promise<unknown> {
+    return env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM pending_version_files WHERE artifact_id = ?1",
+    )
+      .bind(id)
+      .first("n");
+  }
+
+  async function total(id: string): Promise<unknown> {
+    return env.DB.prepare(
+      "SELECT SUM(size) AS total FROM pending_version_files WHERE artifact_id = ?1",
+    )
+      .bind(id)
+      .first("total");
+  }
+
+  /** A pending version with files reservations, one of them a.html of size 1 and stored when stored is true. */
+  async function withFiles(files: number, stored = false): Promise<string> {
+    const id = await artifactWithPending();
+    await insertPendingFileRow(id, 1, "a.html", 1, stored ? NOW : null);
+    await insertPendingFileRows(id, 1, files - 1, 1, null);
+    return id;
+  }
+
+  /** A pending version whose reservations, a.html of size 1 among them, total size bytes. */
+  async function withTotal(size: number): Promise<string> {
+    const id = await artifactWithPending();
+    await insertPendingFileRow(id, 1, "a.html", 1, null);
+    await insertPendingFileRow(id, 1, "b.txt", size - 1, null);
+    return id;
+  }
+
+  it("reserves the path that makes the limit on files", async () => {
+    const id = await withFiles(MAX_VERSION_FILES - 1);
+    expect(await reserveFile(env.DB, id, 1, "new.html", 1, NOW)).toEqual({
+      ok: true,
+      alreadyStored: false,
+    });
+    expect(await count(id)).toBe(MAX_VERSION_FILES);
+  });
+
+  it("returns too-many-files without a row for a new path over the limit on files", async () => {
+    const id = await withFiles(MAX_VERSION_FILES);
+    expect(await reserveFile(env.DB, id, 1, "new.html", 1, NOW)).toEqual({
+      ok: false,
+      reason: "too-many-files",
+    });
+    expect(await count(id)).toBe(MAX_VERSION_FILES);
+  });
+
+  it("reserves the path that makes the limit per version, and refuses one byte more with version-too-large", async () => {
+    const id = await withTotal(MAX_VERSION_BYTES - 10);
+    expect(await reserveFile(env.DB, id, 1, "over.html", 11, NOW)).toEqual({
+      ok: false,
+      reason: "version-too-large",
+    });
+    expect(await count(id)).toBe(2);
+    expect(await reserveFile(env.DB, id, 1, "new.html", 10, NOW)).toEqual({
+      ok: true,
+      alreadyStored: false,
+    });
+    expect(await total(id)).toBe(MAX_VERSION_BYTES);
+  });
+
+  it("returns too-many-files when the new path is over both limits", async () => {
+    const id = await artifactWithPending();
+    await insertPendingFileRows(id, 1, MAX_VERSION_FILES, 1, null);
+    expect(
+      await reserveFile(env.DB, id, 1, "new.html", MAX_VERSION_BYTES, NOW),
+    ).toEqual({ ok: false, reason: "too-many-files" });
+  });
+
+  it("does not count a path already reserved again at the limit on files", async () => {
+    const reserved = await withFiles(MAX_VERSION_FILES);
+    expect(await reserveFile(env.DB, reserved, 1, "a.html", 1, NOW)).toEqual({
+      ok: true,
+      alreadyStored: false,
+    });
+    const stored = await withFiles(MAX_VERSION_FILES, true);
+    expect(await reserveFile(env.DB, stored, 1, "a.html", 1, NOW)).toEqual({
+      ok: true,
+      alreadyStored: true,
+    });
+    expect(await count(reserved)).toBe(MAX_VERSION_FILES);
+  });
+
+  it("does not count a path already reserved again at the limit per version", async () => {
+    const id = await withTotal(MAX_VERSION_BYTES);
+    expect(await reserveFile(env.DB, id, 1, "a.html", 1, NOW)).toEqual({
+      ok: true,
+      alreadyStored: false,
+    });
+  });
+
+  it("returns file-exists for a path already reserved with another size at either limit", async () => {
+    const files = await withFiles(MAX_VERSION_FILES);
+    expect(await reserveFile(env.DB, files, 1, "a.html", 2, NOW)).toEqual({
+      ok: false,
+      reason: "file-exists",
+      size: 1,
+    });
+    const bytes = await withTotal(MAX_VERSION_BYTES);
+    expect(await reserveFile(env.DB, bytes, 1, "a.html", 2, NOW)).toEqual({
+      ok: false,
+      reason: "file-exists",
+      size: 1,
+    });
+  });
+
+  it("returns the state's reason before the limits", async () => {
+    const expired = await withFiles(MAX_VERSION_FILES);
+    expect(
+      await reserveFile(env.DB, expired, 1, "new.html", 1, NOW + DAY),
+    ).toEqual({ ok: false, reason: "not-found" });
+    const trashed = await withFiles(MAX_VERSION_FILES);
+    await trashArtifact(trashed);
+    expect(await reserveFile(env.DB, trashed, 1, "new.html", 1, NOW)).toEqual({
+      ok: false,
+      reason: "artifact-trashed",
+    });
+  });
+
+  it("reserves one of concurrent new paths at the last place under the limit on files", async () => {
+    const id = await withFiles(MAX_VERSION_FILES - 1);
+    const results = await Promise.all(
+      Array.from({ length: 5 }, (_, i) =>
+        reserveFile(env.DB, id, 1, `new-${i}.html`, 1, NOW),
+      ),
+    );
+    expect(results.filter((result) => result.ok)).toHaveLength(1);
+    expect(results.filter((result) => !result.ok)).toEqual(
+      Array.from({ length: 4 }, () => ({
+        ok: false,
+        reason: "too-many-files",
+      })),
+    );
+    expect(await count(id)).toBe(MAX_VERSION_FILES);
+  });
+
+  it("reserves one of concurrent new paths that each fit the room left under the limit per version", async () => {
+    const id = await withTotal(MAX_VERSION_BYTES - 10);
+    const results = await Promise.all(
+      Array.from({ length: 5 }, (_, i) =>
+        reserveFile(env.DB, id, 1, `new-${i}.html`, 10, NOW),
+      ),
+    );
+    expect(results.filter((result) => result.ok)).toHaveLength(1);
+    expect(results.filter((result) => !result.ok)).toEqual(
+      Array.from({ length: 4 }, () => ({
+        ok: false,
+        reason: "version-too-large",
+      })),
+    );
+    expect(await total(id)).toBe(MAX_VERSION_BYTES);
+  });
+
+  it("still throws Error when the insert adds no row within the limits", async () => {
+    const id = await withFiles(MAX_VERSION_FILES - 1);
+    await expect(
+      reserveFile(dbWithoutReservations(), id, 1, "new.html", 1, NOW),
+    ).rejects.toThrow(Error);
+    expect(await count(id)).toBe(MAX_VERSION_FILES - 1);
   });
 });
 

@@ -100,3 +100,20 @@ export async function insertPendingFileRow(
     .bind(artifactId, number, path, size, storedAt)
     .run();
 }
+
+/** Inserts count pending_version_files rows of size directly in one statement, with the paths filler-1.txt to filler-<count>.txt. */
+export async function insertPendingFileRows(
+  artifactId: string,
+  number: number,
+  count: number,
+  size: number,
+  storedAt: number | null,
+): Promise<void> {
+  await env.DB.prepare(
+    `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?3)
+     INSERT INTO pending_version_files (artifact_id, number, path, size, stored_at)
+     SELECT ?1, ?2, 'filler-' || i || '.txt', ?4, ?5 FROM n`,
+  )
+    .bind(artifactId, number, count, size, storedAt)
+    .run();
+}
