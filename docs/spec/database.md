@@ -46,6 +46,20 @@ Deleting a version deletes its row. Permanently deleting an artifact deletes its
 
 The primary key is (`artifact_id`, `number`). A row exists from when the version is started until it is registered; see [Pending versions](#pending-versions). Permanently deleting an artifact deletes its pending versions through the cascade.
 
+### pending_version_files
+
+One row per path reserved in a pending version ([Upload a file](api.md#upload-a-file)).
+
+| Column | Type | Constraints | Meaning |
+|---|---|---|---|
+| `artifact_id` | TEXT | Not null | The artifact of the pending version. |
+| `number` | INTEGER | Not null | The number of the pending version. (`artifact_id`, `number`) references `pending_versions` with `ON DELETE CASCADE`. |
+| `path` | TEXT | Not null | The file path. That it follows the [file path](overview.md#file-paths) rules is checked by the application. |
+| `size` | INTEGER | Not null. At least 0 | The `Content-Length` of the upload that reserved the path. |
+| `stored_at` | INTEGER | | When the file was recorded as stored in R2. Null while the path is reserved but not stored. |
+
+The primary key is (`artifact_id`, `number`, `path`), so a path is reserved once per pending version. A row exists from the first upload of a path until the version is registered; deleting the pending version deletes its rows through the cascade. See [Pending versions](#pending-versions).
+
 ### sessions
 
 One row per admin session ([Sessions](overview.md#sessions)). The functions that read and write it are in `src/db/sessions.ts`.
@@ -62,7 +76,7 @@ A session is valid while `expires_at` is after the current time and `last_used_a
 
 ### Indexes
 
-There are no indexes beyond those of the primary keys. The primary key of `versions` covers listing an artifact's versions and finding the latest one (`MAX(number)`). Pending versions are looked up by their primary key. Purging trashed artifacts scans the whole table, which is cheap at the [assumed scale](platform.md#assumed-scale). Deleting expired sessions scans `sessions`, which holds only the sign-ins of the last 24 hours.
+There are no indexes beyond those of the primary keys. The primary key of `versions` covers listing an artifact's versions and finding the latest one (`MAX(number)`). Pending versions are looked up by their primary key. The first two columns of the primary key of `pending_version_files` cover reading the rows of one pending version in path order; with the default `BINARY` collation, which compares with `memcmp()` ([SQLite collating sequences](https://www.sqlite.org/datatype3.html#collation)), and text stored as UTF-8, that order is the order of the paths' UTF-8 bytes. Purging trashed artifacts scans the whole table, which is cheap at the [assumed scale](platform.md#assumed-scale). Deleting expired sessions scans `sessions`, which holds only the sign-ins of the last 24 hours.
 
 ## Timestamps
 
@@ -147,7 +161,7 @@ Restoring D1 with Time Travel makes version numbers allocated after the restore 
 
 - When the reconciliation finds the highest number M used for an artifact, one statement moves allocation past it: `UPDATE artifacts SET next_version_number = max(next_version_number, M + 1) WHERE id = ?`. Because the counter is a column, it can mark numbers as used even when no row for them exists.
 - Version rows do not store R2 paths. A row and its files in R2 correspond through the artifact ID and the version number alone.
-- The reconciliation deletes every row of `pending_versions`. A restored row can belong to a number that was registered and deleted after the restore point, and keeping it would let files be uploaded and registered under that number again. Pending versions started before the restore are abandoned and their numbers become gaps.
+- The reconciliation deletes every row of `pending_versions`. A restored row can belong to a number that was registered and deleted after the restore point, and keeping it would let files be uploaded and registered under that number again. Pending versions started before the restore are abandoned and their numbers become gaps. Their rows in `pending_version_files` are deleted through the cascade.
 
 Restoring D1 also brings back the rows of sessions that were signed out after the restore point. They stay valid until their original `expires_at`, at most 24 hours, so every session is ended after a restore (`DELETE /api/v1/sessions`, or `DELETE FROM sessions`).
 
@@ -168,6 +182,10 @@ Restoring D1 also brings back the rows of sessions that were signed out after th
 | The current time is passed to the query functions. | Tests can check expiry without waiting, and every check in one request uses the same time. |
 | Expired pending rows are kept, and no job deletes them. | They are few and are deleted with their artifact. Deleting them would add a scheduled job without changing any result. |
 | `expires_at` is stored, not computed from `created_at`. | The expiry returned when the version was started stays valid if the lifetime changes. |
+| Reserved paths are stored in their own table, `pending_version_files`. | Registration needs to know, in the same transaction as its writes, whether every reserved path has been stored and whether paths were reserved after its first check. R2 cannot be read inside a D1 transaction, and one row per path lets the conditions be written in SQL. |
+| `pending_version_files` references `pending_versions` with `ON DELETE CASCADE`. | A reservation means something only while the version is pending. Registration deletes the pending row, which deletes the reservations in the same transaction, and an upload after registration then fails on the foreign key. The files of a registered version are listed from R2. The reconciliation after a restore deletes the reservations together with the pending versions. |
+| `pending_version_files` has no lock column. | Registration refuses to commit while a reservation is not stored or when the number of reservations differs from its first check, so an upload never has to wait for a lock or find one left behind by a failed request. |
+| `pending_version_files` has a `size` column. | It tells an upload sent again from a different file of the same path, and the limits on files and size per version are counted from the reservations, so uploads sent at the same time cannot together go over them. |
 | `sessions` stores only the SHA-256 hash of each session ID. | A copy of the database (a Time Travel restore, an export, a log) cannot be used to sign in. The ID is 256 random bits, so it cannot be found from its hash and no secret key is needed. |
 | `sessions` has an `expires_at` column instead of deriving it from `created_at`. | Changing the overall timeout in the code does not extend sessions that already exist. |
 | `last_used_at` is advanced at most once every five minutes. | Recording every use would write to D1 on every API read. The idle timeout can end a session up to five minutes early, never late. |

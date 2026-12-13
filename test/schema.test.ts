@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import {
   insertArtifact,
+  insertPendingFileRow,
   insertPendingRow,
   insertVersion,
   randomArtifactId,
@@ -313,6 +314,105 @@ describe("schema", () => {
         .bind(id)
         .first();
       expect(row).toEqual({ count: 0 });
+    });
+  });
+
+  describe("pending_version_files", () => {
+    const CREATED_AT = 1_700_000_000_000;
+    const EXPIRES_AT = CREATED_AT + 24 * 60 * 60 * 1000;
+
+    async function artifactWithPending(): Promise<string> {
+      const id = randomArtifactId();
+      await insertArtifact(id);
+      await insertPendingRow(id, 1, CREATED_AT, EXPIRES_AT);
+      return id;
+    }
+
+    async function fileCount(id: string): Promise<unknown> {
+      return env.DB.prepare(
+        "SELECT count(*) AS count FROM pending_version_files WHERE artifact_id = ?1",
+      )
+        .bind(id)
+        .first("count");
+    }
+
+    it("has the pending_version_files table", async () => {
+      const { results } = await env.DB.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table'",
+      ).all<{ name: string }>();
+      expect(results.map((row) => row.name)).toContain("pending_version_files");
+    });
+
+    it("accepts a reservation and a stored file of a pending version", async () => {
+      const id = await artifactWithPending();
+      await insertPendingFileRow(id, 1, "index.html", 10, null);
+      await insertPendingFileRow(id, 1, "app.js", 0, CREATED_AT);
+      const { results } = await env.DB.prepare(
+        "SELECT path, size, stored_at FROM pending_version_files WHERE artifact_id = ?1 ORDER BY path",
+      )
+        .bind(id)
+        .all();
+      expect(results).toEqual([
+        { path: "app.js", size: 0, stored_at: CREATED_AT },
+        { path: "index.html", size: 10, stored_at: null },
+      ]);
+    });
+
+    it("rejects a row for a pending version that does not exist", async () => {
+      const id = await artifactWithPending();
+      await expect(
+        insertPendingFileRow(id, 2, "index.html", 10, null),
+      ).rejects.toThrow(/constraint failed/);
+      await expect(
+        insertPendingFileRow(randomArtifactId(), 1, "index.html", 10, null),
+      ).rejects.toThrow(/constraint failed/);
+    });
+
+    it("rejects two rows with the same path for the same pending version", async () => {
+      const id = await artifactWithPending();
+      await insertPendingFileRow(id, 1, "index.html", 10, null);
+      await expect(
+        insertPendingFileRow(id, 1, "index.html", 10, null),
+      ).rejects.toThrow(/constraint failed/);
+    });
+
+    it("rejects a negative size", async () => {
+      const id = await artifactWithPending();
+      await expect(
+        insertPendingFileRow(id, 1, "index.html", -1, null),
+      ).rejects.toThrow(/constraint failed/);
+    });
+
+    it("rejects a string in stored_at", async () => {
+      const id = await artifactWithPending();
+      await expect(
+        env.DB.prepare(
+          "INSERT INTO pending_version_files (artifact_id, number, path, size, stored_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+          .bind(id, 1, "index.html", 10, "now")
+          .run(),
+      ).rejects.toThrow(/cannot store TEXT value in INTEGER column/);
+    });
+
+    it("deletes the rows when the pending version is deleted", async () => {
+      const id = await artifactWithPending();
+      await insertPendingFileRow(id, 1, "index.html", 10, CREATED_AT);
+      await insertPendingFileRow(id, 1, "app.js", 5, null);
+      await env.DB.prepare(
+        "DELETE FROM pending_versions WHERE artifact_id = ?1 AND number = 1",
+      )
+        .bind(id)
+        .run();
+      expect(await fileCount(id)).toBe(0);
+    });
+
+    it("deletes the rows when the artifact is deleted", async () => {
+      const id = await artifactWithPending();
+      await insertPendingFileRow(id, 1, "index.html", 10, CREATED_AT);
+      await env.DB.prepare("DELETE FROM artifacts WHERE id = ?1")
+        .bind(id)
+        .run();
+      expect(await fileCount(id)).toBe(0);
     });
   });
 });

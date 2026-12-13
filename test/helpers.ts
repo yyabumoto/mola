@@ -85,3 +85,18 @@ export async function insertPendingRow(
     .bind(artifactId, number, createdAt, expiresAt)
     .run();
 }
+
+/** Inserts a pending_version_files row directly. storedAt null records a reservation that is not stored. */
+export async function insertPendingFileRow(
+  artifactId: string,
+  number: number,
+  path: string,
+  size: number,
+  storedAt: number | null,
+): Promise<void> {
+  await env.DB.prepare(
+    "INSERT INTO pending_version_files (artifact_id, number, path, size, stored_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+  )
+    .bind(artifactId, number, path, size, storedAt)
+    .run();
+}
