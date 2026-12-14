@@ -3,9 +3,12 @@ import { describe, expect, it } from "vitest";
 import { ApiError } from "../../src/api/errors";
 import {
   artifactIdParam,
+  downloadFilePath,
   encodeCursor,
+  parseFilePath,
   parsePagination,
   parseQuery,
+  pathQueryParam,
   parseTextField,
   readJsonObject,
   rejectUnknownMembers,
@@ -325,6 +328,73 @@ describe("parseQuery", () => {
       status: 400,
       code: "invalid_request",
     });
+  });
+});
+
+/** Parsed query parameters with path, or without it when path is undefined. */
+function pathQuery(path?: string): Map<string, string> {
+  const query = new Map<string, string>();
+  if (path !== undefined) {
+    query.set("path", path);
+  }
+  return query;
+}
+
+describe("pathQueryParam", () => {
+  it("returns the path", () => {
+    expect(pathQueryParam(pathQuery("a/b c.html"))).toBe("a/b c.html");
+  });
+
+  it("answers 400 with the field path when it is missing", () => {
+    const error = thrown(() => pathQueryParam(pathQuery()));
+    expect([error.status, error.code, error.field]).toEqual([
+      400,
+      "invalid_request",
+      "path",
+    ]);
+  });
+});
+
+describe("parseFilePath", () => {
+  it.each<[string, string | undefined, number, string]>([
+    ["no path", undefined, 400, "invalid_request"],
+    ["a path that breaks the rules", "a//b.html", 422, "invalid_path"],
+    ["a type that is not allowed", "a.exe", 422, "unsupported_file_type"],
+  ])("answers %s with %i %s", (_, path, status, code) => {
+    const error = thrown(() => parseFilePath(pathQuery(path)));
+    expect([error.status, error.code]).toEqual([status, code]);
+  });
+});
+
+describe("downloadFilePath", () => {
+  it("returns a path that follows the rules", () => {
+    const path = "資料/レポート 2026.html";
+    expect(downloadFilePath(pathQuery(path))).toBe(path);
+  });
+
+  it("answers 400 with the field path when it is missing", () => {
+    const error = thrown(() => downloadFilePath(pathQuery()));
+    expect([error.status, error.code, error.field]).toEqual([
+      400,
+      "invalid_request",
+      "path",
+    ]);
+  });
+
+  it.each([
+    "",
+    "a/../index.html",
+    "a//index.html",
+    "/index.html",
+    "a.exe",
+    "README",
+  ])("answers the path %j with 404 not_found", (path) => {
+    const error = thrown(() => downloadFilePath(pathQuery(path)));
+    expect([error.status, error.code, error.field]).toEqual([
+      404,
+      "not_found",
+      undefined,
+    ]);
   });
 });
 

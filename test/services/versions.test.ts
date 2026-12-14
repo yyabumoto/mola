@@ -16,6 +16,7 @@ import {
 import { MAX_VERSION_BYTES, MAX_VERSION_FILES } from "../../src/limits";
 import { deleteVersion } from "../../src/services/deletion";
 import {
+  getRegisteredVersionFile,
   listRegisteredVersionFiles,
   registerPendingVersion,
   startVersion,
@@ -1272,6 +1273,51 @@ describe("listRegisteredVersionFiles", () => {
     });
     expect(
       await listRegisteredVersionFiles(env.DB, bucket, id, number),
+    ).toEqual({ ok: false, reason: "not-found" });
+  });
+});
+
+describe("getRegisteredVersionFile", () => {
+  it("returns the body and size of a file of a registered version", async () => {
+    const { id, number } = await registeredWith({
+      "index.html": "<p>1</p>",
+      "assets/app.js": "1;",
+    });
+    const result = await getRegisteredVersionFile(
+      env.DB,
+      env.BUCKET,
+      id,
+      number,
+      "assets/app.js",
+    );
+    if (!result.ok) {
+      throw new Error("not found");
+    }
+    expect(result.file.size).toBe(2);
+    expect(await new Response(result.file.body).text()).toBe("1;");
+  });
+
+  it("returns not-found without reading R2 for a number that is not registered", async () => {
+    for (const { name, id, number } of await unregisteredNumbers()) {
+      const { bucket, calls } = countingBucket();
+      expect(
+        await getRegisteredVersionFile(
+          env.DB,
+          bucket,
+          id,
+          number,
+          "index.html",
+        ),
+        name,
+      ).toEqual({ ok: false, reason: "not-found" });
+      expect(calls.get, name).toBe(0);
+    }
+  });
+
+  it("returns not-found for a path that a registered version does not have", async () => {
+    const { id, number } = await registeredWith({ "index.html": "<p>1</p>" });
+    expect(
+      await getRegisteredVersionFile(env.DB, env.BUCKET, id, number, "a.html"),
     ).toEqual({ ok: false, reason: "not-found" });
   });
 });

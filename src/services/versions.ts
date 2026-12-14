@@ -22,6 +22,7 @@ import {
   getFile,
   listVersionFiles,
   putVersionFile,
+  type StoredFile,
 } from "../storage/bundles";
 
 export type StartVersionResult =
@@ -238,4 +239,28 @@ export async function listRegisteredVersionFiles(
     return { ok: false, reason: "not-found" };
   }
   return { ok: true, files };
+}
+
+export type GetRegisteredVersionFileResult =
+  | { ok: true; file: StoredFile }
+  | { ok: false; reason: "not-found" };
+
+/** Reads one file of a registered version. Reads the database before R2. */
+export async function getRegisteredVersionFile(
+  db: D1Database,
+  bucket: R2Bucket,
+  artifactId: string,
+  number: number,
+  path: string,
+): Promise<GetRegisteredVersionFileResult> {
+  if ((await getVersionNumberState(db, artifactId, number)) !== "registered") {
+    return { ok: false, reason: "not-found" };
+  }
+  // Not read again afterwards: a file comes whole or not at all, and a
+  // deletion running while the body is sent would not be caught anyway.
+  const file = await getFile(bucket, artifactId, number, path);
+  if (file === null) {
+    return { ok: false, reason: "not-found" };
+  }
+  return { ok: true, file };
 }

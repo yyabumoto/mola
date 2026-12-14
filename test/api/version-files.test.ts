@@ -177,6 +177,11 @@ const ENDPOINTS = [
     path: (id: string, number: number | string) =>
       `/artifacts/${id}/versions/${number}/files`,
   },
+  {
+    name: "download",
+    path: (id: string, number: number | string) =>
+      `/artifacts/${id}/versions/${number}/file?path=index.html`,
+  },
 ];
 
 describe.each(ENDPOINTS)("authentication ($name)", ({ path }) => {
@@ -286,6 +291,176 @@ describe("GET /artifacts/<id>/versions/<n>/files", () => {
     );
     expect(response.status).toBe(200);
     expect(await response.text()).toBe("");
+  });
+});
+
+describe("GET /artifacts/<id>/versions/<n>/file", () => {
+  /** Downloads a file; search is the query string as it is sent. */
+  function download(
+    id: string,
+    number: number | string,
+    search: string,
+    method = "GET",
+  ) {
+    return send(method, `/artifacts/${id}/versions/${number}/file${search}`);
+  }
+
+  function pathQuery(path: string): string {
+    return `?path=${encodeURIComponent(path)}`;
+  }
+
+  async function bytesOf(response: Response): Promise<Uint8Array> {
+    return new Uint8Array(await response.arrayBuffer());
+  }
+
+  it("answers 200 with the bytes of the file", async () => {
+    const binary = Uint8Array.from({ length: 1000 }, (_, i) => i % 256);
+    const text = "<p>日本語のレポート</p>";
+    const { id, number } = await registered({
+      "index.html": text,
+      "assets/bin.png": binary,
+    });
+
+    const image = await download(id, number, pathQuery("assets/bin.png"));
+    expect(image.status).toBe(200);
+    expect(await bytesOf(image)).toEqual(binary);
+
+    const page = await download(id, number, pathQuery("index.html"));
+    expect(page.status).toBe(200);
+    expect(await bytesOf(page)).toEqual(new TextEncoder().encode(text));
+  });
+
+  it("answers with headers that make the file a download, whatever its type", async () => {
+    const text = "<p>1</p>";
+    const { id, number } = await registered({ "index.html": text });
+    const response = await download(id, number, pathQuery("index.html"));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe(
+      "application/octet-stream",
+    );
+    expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(response.headers.get("Content-Security-Policy")).toBe(
+      "sandbox; default-src 'none'",
+    );
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    // Not set by the handler: the runtime sets it from the FixedLengthStream.
+    expect(response.headers.get("Content-Length")).toBe(
+      String(new TextEncoder().encode(text).byteLength),
+    );
+    await response.arrayBuffer();
+  });
+
+  it.each([
+    ["assets/app.js", "app.js"],
+    [
+      "資料/レポート 2026.html",
+      "%E3%83%AC%E3%83%9D%E3%83%BC%E3%83%88%202026.html",
+    ],
+    ["a'b(1)*!~.txt", "a%27b%281%29%2A!~.txt"],
+    ["a+b.txt", "a%2Bb.txt"],
+  ])(
+    "answers %s with the last segment percent-encoded in Content-Disposition",
+    async (path, name) => {
+      const { id, number } = await registered({ ...INDEX, [path]: "x" });
+      const response = await download(id, number, pathQuery(path));
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Content-Disposition")).toBe(
+        `attachment; filename*=UTF-8''${name}`,
+      );
+      expect(await response.text()).toBe("x");
+    },
+  );
+
+  it("reads + in the query as a space", async () => {
+    const { id, number } = await registered({
+      ...INDEX,
+      "資料/レポート 2026.html": "<p>2</p>",
+    });
+    const search = `?path=${encodeURIComponent("資料/レポート")}+2026.html`;
+    const response = await download(id, number, search);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("<p>2</p>");
+  });
+
+  it.each([
+    ["no path", ""],
+    ["a path given twice", "?path=index.html&path=index.html"],
+    ["a path that is not UTF-8", "?path=%FF.html"],
+  ])("answers %s with 400", async (_, search) => {
+    const { id, number } = await registered(INDEX);
+    await expectError(
+      await download(id, number, search),
+      400,
+      "invalid_request",
+      "path",
+    );
+  });
+
+  it("answers no path with 400 before it reads the artifact", async () => {
+    await expectError(
+      await download(randomArtifactId(), 1, ""),
+      400,
+      "invalid_request",
+      "path",
+    );
+  });
+
+  it("answers an undefined query parameter with 400", async () => {
+    const { id, number } = await registered(INDEX);
+    await expectError(
+      await download(id, number, "?path=index.html&x=1"),
+      400,
+      "invalid_request",
+      "x",
+    );
+  });
+
+  it.each([
+    "?path=",
+    "?path=a/../index.html",
+    "?path=a//index.html",
+    "?path=/index.html",
+    "?path=%2e%2e%2Findex.html",
+    "?path=a.exe",
+  ])(
+    "answers %s, which breaks the file path rules, with 404",
+    async (search) => {
+      const { id, number } = await registered(INDEX);
+      await expectError(await download(id, number, search), 404, "not_found");
+    },
+  );
+
+  it("answers 404 for every number that has no registered version, and for a missing file", async () => {
+    for (const { name, id, number } of await unregisteredCases()) {
+      const response = await download(id, number, pathQuery("index.html"));
+      expect(response.status, name).toBe(404);
+      await expectError(response, 404, "not_found");
+    }
+    const { id, number } = await registered(INDEX);
+    await expectError(
+      await download(id, number, pathQuery("missing.html")),
+      404,
+      "not_found",
+    );
+  });
+
+  it("answers HEAD with 200, no body and the headers of GET", async () => {
+    const { id, number } = await registered({
+      ...INDEX,
+      "assets/app.js": "1;",
+    });
+    const query = pathQuery("assets/app.js");
+    const get = await download(id, number, query);
+    await get.arrayBuffer();
+    const head = await download(id, number, query, "HEAD");
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe("");
+    for (const name of ["Content-Type", "Content-Disposition"]) {
+      expect(head.headers.get(name), name).toBe(get.headers.get(name));
+    }
+    const missing = await download(id, number, pathQuery("missing.js"), "HEAD");
+    expect(missing.status).toBe(404);
+    expect(await missing.text()).toBe("");
   });
 });
 

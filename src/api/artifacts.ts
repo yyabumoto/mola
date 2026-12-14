@@ -13,6 +13,7 @@ import { updateVersionNote } from "../db/versions";
 import { MAX_VERSION_BYTES, MAX_VERSION_FILES } from "../limits";
 import { deleteArtifact, deleteVersion } from "../services/deletion";
 import {
+  getRegisteredVersionFile,
   listRegisteredVersionFiles,
   registerPendingVersion,
   startVersion,
@@ -24,6 +25,7 @@ import { ApiError } from "./errors";
 import {
   artifactIdParam,
   checkFileSize,
+  downloadFilePath,
   encodeCursor,
   methodNotAllowed,
   parseContentLength,
@@ -394,5 +396,64 @@ artifacts.get("/:id/versions/:n/files", async (c) => {
 });
 
 artifacts.all("/:id/versions/:n/files", methodNotAllowed(["GET", "HEAD"]));
+
+function lastSegment(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
+}
+
+/**
+ * Percent-encodes a value for an RFC 8187 ext-value. encodeURIComponent
+ * leaves ' ( ) * as they are, and they are not attr-char; ' also separates
+ * the parts of the ext-value.
+ */
+function encodeExtValue(value: string): string {
+  return encodeURIComponent(value).replace(
+    /['()*]/g,
+    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
+artifacts.get("/:id/versions/:n/file", async (c) => {
+  const id = artifactIdParam(c);
+  const number = versionNumberParam(c, "n");
+  const path = downloadFilePath(parseQuery(c, ["path"]));
+  const result = await getRegisteredVersionFile(
+    c.env.DB,
+    c.env.BUCKET,
+    id,
+    number,
+    path,
+  );
+  if (!result.ok) {
+    throw new ApiError(
+      404,
+      "not_found",
+      "The artifact, version or file does not exist.",
+    );
+  }
+  const { file } = result;
+  const headers = {
+    "Content-Type": "application/octet-stream",
+    "Content-Disposition": `attachment; filename*=UTF-8''${encodeExtValue(lastSegment(path))}`,
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'",
+  };
+  if (c.req.method === "HEAD") {
+    // Hono drops the body of a HEAD response, which would leave the R2 stream
+    // unread.
+    await file.body.cancel();
+    return c.body(null, 200, headers);
+  }
+  // Content-Length is not set here: Workers ignores it and takes it from the
+  // FixedLengthStream, which also ends the response with an error when the
+  // body is shorter than the stored size.
+  return c.body(
+    file.body.pipeThrough(new FixedLengthStream(file.size)),
+    200,
+    headers,
+  );
+});
+
+artifacts.all("/:id/versions/:n/file", methodNotAllowed(["GET", "HEAD"]));
 
 export default artifacts;

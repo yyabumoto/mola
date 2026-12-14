@@ -226,12 +226,8 @@ function decodeQueryComponent(raw: string): string | null {
   }
 }
 
-/**
- * The path query parameter of a file upload. Answers 400 when it is missing,
- * 422 invalid_path when it breaks the file path rules and 422
- * unsupported_file_type when its extension is not allowed.
- */
-export function parseFilePath(query: Map<string, string>): string {
+/** The path query parameter, decoded. Answers 400 invalid_request (field "path") when it is missing. */
+export function pathQueryParam(query: Map<string, string>): string {
   const path = query.get("path");
   if (path === undefined) {
     throw new ApiError(
@@ -241,6 +237,16 @@ export function parseFilePath(query: Map<string, string>): string {
       "path",
     );
   }
+  return path;
+}
+
+/**
+ * The path query parameter of a file upload. Answers 400 when it is missing,
+ * 422 invalid_path when it breaks the file path rules and 422
+ * unsupported_file_type when its extension is not allowed.
+ */
+export function parseFilePath(query: Map<string, string>): string {
+  const path = pathQueryParam(query);
   if (!isValidFilePath(path)) {
     throw new ApiError(
       422,
@@ -253,6 +259,25 @@ export function parseFilePath(query: Map<string, string>): string {
       422,
       "unsupported_file_type",
       "The file type of the path is not allowed.",
+    );
+  }
+  return path;
+}
+
+/**
+ * The path query parameter of a file download. Answers 400 when it is
+ * missing, and 404 not_found when it breaks the file path rules or its type
+ * is not allowed, as for a file that does not exist.
+ */
+export function downloadFilePath(query: Map<string, string>): string {
+  const path = pathQueryParam(query);
+  // The same checks as getFile, made here so that such a path is answered
+  // before the database is read.
+  if (!isValidFilePath(path) || contentTypeFor(path) === null) {
+    throw new ApiError(
+      404,
+      "not_found",
+      "The artifact, version or file does not exist.",
     );
   }
   return path;

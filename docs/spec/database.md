@@ -179,13 +179,15 @@ When nothing is inserted, the reason is read afterwards with `getRegistrationSta
 
 ### Reading a registered version
 
-[List a version's files](api.md#list-a-versions-files) reads R2 only after `getVersionNumberState` has found the number `registered`. The steps are in `src/services/versions.ts`. Every other state is answered as a version that does not exist: the artifact does not exist or has been deleted (its `versions` rows are deleted through the cascade), the number has not been allocated, the number is pending, expired or not, or the number is unused, which includes a deleted version whose files have not all been deleted. The files of a pending version or of a deleted version are therefore never returned, even while they are in R2 ([Guarantees the implementation must keep](platform.md#guarantees-the-implementation-must-keep)).
+[List a version's files](api.md#list-a-versions-files) and [Download a file](api.md#download-a-file) read R2 only after `getVersionNumberState` has found the number `registered`. The steps are in `src/services/versions.ts`. Every other state is answered as a version that does not exist: the artifact does not exist or has been deleted (its `versions` rows are deleted through the cascade), the number has not been allocated, the number is pending, expired or not, or the number is unused, which includes a deleted version whose files have not all been deleted. The files of a pending version or of a deleted version are therefore never returned, even while they are in R2 ([Guarantees the implementation must keep](platform.md#guarantees-the-implementation-must-keep)).
 
 `listRegisteredVersionFiles` reads the state again after listing R2, and answers `not-found` unless the number is still `registered`. A list is therefore never cut short by a deletion that runs at the same time:
 
 - A deletion deletes the `versions` row before any file ([Deleting](#deleting)). If the second read still finds the row, the row was deleted after that read, if at all, so no file had been deleted when the list ended.
 - The first read found the version registered, and a registered version gets no more files: every file is stored before registration, and R2 writes are create-only. The set of files was therefore complete and fixed while R2 was listed.
 - Reading only after the list would not be enough: a version that was pending during the list, with some of its files not yet uploaded, could be registered before the read. Reading first also keeps R2 from being listed for a number that is not registered.
+
+`getRegisteredVersionFile` does not read the state again after reading the file. A file is returned whole or not at all, so it cannot be cut short the way a list can; a deletion that has already deleted the file makes the read return nothing, which is answered with `404 not_found`. A deletion finishes only after it has deleted the files, so a file that was read was read before the deletion finished. A second read would not cover a deletion that runs while the body is being sent, and would cost one more query.
 
 ### Deleting
 
