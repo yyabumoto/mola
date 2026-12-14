@@ -118,6 +118,28 @@ a {
   cursor: pointer;
 }
 
+.button-primary {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.muted {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-small);
+}
+
+.sign-in-options {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-4);
+}
+
+.sign-in-options p {
+  margin: 0;
+}
+
 .content {
   max-width: var(--content-width);
   margin: 0 auto;
