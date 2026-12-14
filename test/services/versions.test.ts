@@ -16,6 +16,8 @@ import {
 import { MAX_VERSION_BYTES, MAX_VERSION_FILES } from "../../src/limits";
 import { deleteVersion } from "../../src/services/deletion";
 import {
+  getRegisteredVersionFile,
+  listRegisteredVersionFiles,
   registerPendingVersion,
   startVersion,
   uploadVersionFile,
@@ -1160,5 +1162,162 @@ describe("registerPendingVersion", () => {
     await expect(
       registerPendingVersion(env.DB, env.BUCKET, id, number, null, NOW + 1),
     ).rejects.toThrow(Error);
+  });
+});
+
+/** An artifact with a registered version that has the given files. */
+async function registeredWith(
+  files: Record<string, string>,
+): Promise<{ id: string; number: number }> {
+  const { id, number } = await artifactWithStarted();
+  for (const [path, text] of Object.entries(files)) {
+    expect((await upload(id, number, path, text)).ok).toBe(true);
+  }
+  const registered = await registerPendingVersion(
+    env.DB,
+    env.BUCKET,
+    id,
+    number,
+    null,
+    NOW,
+  );
+  expect(registered.ok).toBe(true);
+  return { id, number };
+}
+
+/** Deletes the versions row only, as a deletion does before it deletes the files. */
+async function deleteVersionsRow(id: string, number: number): Promise<void> {
+  await env.DB.prepare(
+    "DELETE FROM versions WHERE artifact_id = ?1 AND number = ?2",
+  )
+    .bind(id, number)
+    .run();
+}
+
+/** env.BUCKET that counts the calls of list and get. */
+function countingBucket(): {
+  bucket: R2Bucket;
+  calls: { list: number; get: number };
+} {
+  const calls = { list: 0, get: 0 };
+  const bucket = wrap(env.BUCKET, {
+    list: (async (options?: R2ListOptions) => {
+      calls.list++;
+      return env.BUCKET.list(options);
+    }) as R2Bucket["list"],
+    get: (async (key: string) => {
+      calls.get++;
+      return env.BUCKET.get(key);
+    }) as R2Bucket["get"],
+  });
+  return { bucket, calls };
+}
+
+interface NumberCase {
+  name: string;
+  id: string;
+  number: number;
+}
+
+/** Version numbers that are not registered, with files in R2 where there can be some. */
+async function unregisteredNumbers(): Promise<NumberCase[]> {
+  const pending = await artifactWithStarted();
+  const uploaded = await upload(pending.id, pending.number, "index.html", "x");
+  expect(uploaded.ok).toBe(true);
+  const deleted = await registeredWith({ "index.html": "x" });
+  await deleteVersionsRow(deleted.id, deleted.number);
+  const registered = await registeredWith({ "index.html": "x" });
+  return [
+    { name: "pending", ...pending },
+    { name: "deleted", ...deleted },
+    { name: "never used", id: registered.id, number: registered.number + 1 },
+    { name: "of a missing artifact", id: randomArtifactId(), number: 1 },
+  ];
+}
+
+describe("listRegisteredVersionFiles", () => {
+  it("returns every file of a registered version", async () => {
+    const { id, number } = await registeredWith({
+      "index.html": "<p>1</p>",
+      "assets/app.js": "1;",
+    });
+    expect(
+      await listRegisteredVersionFiles(env.DB, env.BUCKET, id, number),
+    ).toEqual({
+      ok: true,
+      files: [
+        { path: "assets/app.js", size: 2 },
+        { path: "index.html", size: 8 },
+      ],
+    });
+  });
+
+  it("returns not-found without listing R2 for a number that is not registered", async () => {
+    for (const { name, id, number } of await unregisteredNumbers()) {
+      const { bucket, calls } = countingBucket();
+      expect(
+        await listRegisteredVersionFiles(env.DB, bucket, id, number),
+        name,
+      ).toEqual({ ok: false, reason: "not-found" });
+      expect(calls.list, name).toBe(0);
+    }
+  });
+
+  it("returns not-found when the version is deleted while R2 is listed", async () => {
+    const { id, number } = await registeredWith({ "index.html": "<p>1</p>" });
+    const bucket = wrap(env.BUCKET, {
+      list: (async (options?: R2ListOptions) => {
+        await deleteVersionsRow(id, number);
+        return env.BUCKET.list(options);
+      }) as R2Bucket["list"],
+    });
+    expect(
+      await listRegisteredVersionFiles(env.DB, bucket, id, number),
+    ).toEqual({ ok: false, reason: "not-found" });
+  });
+});
+
+describe("getRegisteredVersionFile", () => {
+  it("returns the body and size of a file of a registered version", async () => {
+    const { id, number } = await registeredWith({
+      "index.html": "<p>1</p>",
+      "assets/app.js": "1;",
+    });
+    const result = await getRegisteredVersionFile(
+      env.DB,
+      env.BUCKET,
+      id,
+      number,
+      "assets/app.js",
+    );
+    if (!result.ok) {
+      throw new Error("not found");
+    }
+    expect(result.file.size).toBe(2);
+    expect(await new Response(result.file.body).text()).toBe("1;");
+  });
+
+  it("returns not-found without reading R2 for a number that is not registered", async () => {
+    for (const { name, id, number } of await unregisteredNumbers()) {
+      const { bucket, calls } = countingBucket();
+      expect(
+        await getRegisteredVersionFile(
+          env.DB,
+          bucket,
+          id,
+          number,
+          "index.html",
+        ),
+        name,
+      ).toEqual({ ok: false, reason: "not-found" });
+      expect(calls.get, name).toBe(0);
+    }
+  });
+
+  it("returns not-found for a path that a registered version does not have", async () => {
+    const { id, number } = await registeredWith({ "index.html": "<p>1</p>" });
+    expect(
+      await getRegisteredVersionFile(env.DB, env.BUCKET, id, number, "a.html"),
+    ).toEqual({ ok: false, reason: "not-found" });
   });
 });

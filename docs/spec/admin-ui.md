@@ -268,11 +268,12 @@ The expected header values are written in the tests from this document, not read
 The API (`e2e/api.spec.ts`), with the expected values written from [api.md](api.md):
 
 - An artifact is created, a version is started, two files are uploaded and the version is registered; the artifact is then read and found in the list of artifacts.
+- The files of a registered version are listed, and each file is downloaded with a session started with OIDC: the bytes are the bytes uploaded, and the response has `Content-Length` with the file's size, no `Transfer-Encoding` and no `Content-Encoding`, and the headers in [Download a file](api.md#download-a-file).
 - A passkey session changes the visibility, deletes a version and deletes the artifact. A session started with OIDC gets `403 passkey_required` for the same requests, and the artifact stays as it was.
 - A request without a session gets `401 unauthenticated`.
 - A form-type request (`Content-Type: text/plain`) with `Sec-Fetch-Site: cross-site` and an `Origin` of another site gets `403 cross_origin_request`.
 - Every error response has the body in [Errors](api.md#errors).
-- No response has an `Access-Control-Allow-*` header. Besides every response of the tests above, this is checked on a CORS preflight from another origin, without and with a session cookie, and on a JSON request from another site. A preflight without a session gets `401 unauthenticated`, and the JSON request succeeds, because JSON requests are protected by the preflight rather than by the origin check.
+- No response has an `Access-Control-Allow-*` header. Besides every response of the tests above, this is checked on a CORS preflight from another origin, without and with a session cookie, and on a JSON request from another site. A preflight without a session gets `401 unauthenticated`, a preflight with a session gets `405 method_not_allowed`, and the JSON request succeeds, because JSON requests are protected by the preflight rather than by the origin check.
 
 How the tests run:
 

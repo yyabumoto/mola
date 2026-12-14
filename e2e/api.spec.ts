@@ -83,6 +83,87 @@ test("an artifact is created, uploaded, registered, read and listed", async ({
   expect(artifacts).toContainEqual(withoutVersions);
 });
 
+test("the files of a registered version are listed and downloaded as attachments", async ({
+  request,
+}) => {
+  // Longer than one chunk of a stream, with every byte value.
+  const allBytes = Buffer.from(
+    Array.from({ length: 300_000 }, (_, i) => i % 256),
+  );
+  const files = [
+    {
+      ...indexHtml(),
+      disposition: "attachment; filename*=UTF-8''index.html",
+    },
+    {
+      path: "img/all-bytes.png",
+      body: allBytes,
+      disposition: "attachment; filename*=UTF-8''all-bytes.png",
+    },
+    {
+      path: "資料/レポート 2026.txt",
+      body: Buffer.from("四半期の数値をまとめたレポートです。\n"),
+      disposition:
+        "attachment; filename*=UTF-8''%E3%83%AC%E3%83%9D%E3%83%BC%E3%83%88%202026.txt",
+    },
+    {
+      path: "a+b.txt",
+      body: Buffer.from("a plus b"),
+      disposition: "attachment; filename*=UTF-8''a%2Bb.txt",
+    },
+  ];
+  const {
+    id,
+    numbers: [number],
+  } = await createArtifact(request, sessionId("passkey"), [
+    files.map(({ path, body }) => ({ path, body })),
+  ]);
+  // Both endpoints are of the Read class, which a session started with OIDC
+  // may use.
+  const headers = sameOrigin(sessionId("oidc"));
+
+  const listed = await send(
+    request,
+    "GET",
+    `/artifacts/${id}/versions/${number}/files`,
+    { headers },
+  );
+  expect(listed.status()).toBe(200);
+  expect(await listed.json()).toEqual({
+    number,
+    files: [
+      { path: "a+b.txt", size: files[3].body.length },
+      { path: "img/all-bytes.png", size: 300_000 },
+      { path: "index.html", size: files[0].body.length },
+      { path: "資料/レポート 2026.txt", size: files[2].body.length },
+    ],
+  });
+
+  for (const file of files) {
+    const downloaded = await send(
+      request,
+      "GET",
+      `/artifacts/${id}/versions/${number}/file?path=${encodeURIComponent(file.path)}`,
+      { headers },
+    );
+    expect(downloaded.status(), file.path).toBe(200);
+    expect(await downloaded.body(), file.path).toEqual(file.body);
+    // A compressed response would still give the same body, as Playwright
+    // decompresses it, but Content-Length would no longer be the file's size.
+    const received = downloaded.headers();
+    expect(received, file.path).toMatchObject({
+      "content-length": String(file.body.length),
+      "content-type": "application/octet-stream",
+      "content-disposition": file.disposition,
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "sandbox; default-src 'none'",
+      "cache-control": "no-store",
+    });
+    expect(received["transfer-encoding"], file.path).toBeUndefined();
+    expect(received["content-encoding"], file.path).toBeUndefined();
+  }
+});
+
 test("a passkey session changes the visibility and deletes a version and the artifact", async ({
   request,
 }) => {
@@ -233,11 +314,13 @@ test("requests from another origin get no header that allows CORS", async ({
     401,
     "unauthenticated",
   );
-  // The status of a preflight with a session differs between docs/spec/api.md
-  // and the implementation, so only the headers are checked (by send).
-  await send(request, "OPTIONS", `/artifacts/${id}/visibility`, {
-    headers: { ...preflight, Cookie: cookie },
-  });
+  await expectError(
+    await send(request, "OPTIONS", `/artifacts/${id}/visibility`, {
+      headers: { ...preflight, Cookie: cookie },
+    }),
+    405,
+    "method_not_allowed",
+  );
 
   // JSON requests are not checked for their origin: a browser sends them
   // only after a preflight, which the responses above do not allow.

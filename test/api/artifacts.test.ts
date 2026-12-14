@@ -226,6 +226,26 @@ describe("origin check", () => {
     );
     expect(response.status).toBe(201);
   });
+
+  it("leaves OPTIONS from another site to its route, without Access-Control-Allow-* headers", async () => {
+    const response = await request(
+      "OPTIONS",
+      `/artifacts/${randomArtifactId()}/visibility`,
+      {
+        Cookie: `__Host-session=${session}`,
+        "Sec-Fetch-Site": "cross-site",
+        Origin: "https://other.example.workers.dev",
+        "Access-Control-Request-Method": "PUT",
+        "Access-Control-Request-Headers": "content-type",
+      },
+    );
+    expect(response.headers.get("Allow")).toBe("PUT");
+    const allowHeaders = [...response.headers.keys()].filter((name) =>
+      name.startsWith("access-control-allow-"),
+    );
+    expect(allowHeaders).toEqual([]);
+    await expectError(response, 405, "method_not_allowed");
+  });
 });
 
 describe("POST /artifacts", () => {
