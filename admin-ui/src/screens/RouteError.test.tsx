@@ -2,7 +2,8 @@ import { createMemoryRouter, data, type RouteObject } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { describe, expect, test } from "vitest";
 import { render } from "vitest-browser-react";
-import { basename } from "../routes";
+import { Layout } from "../Layout";
+import { basename, routes } from "../routes";
 import { RouteError } from "./RouteError";
 
 function Boom(): never {
@@ -13,17 +14,32 @@ function Unreachable() {
   return <h1>Unreachable</h1>;
 }
 
-async function renderWithError(child: RouteObject) {
-  const router = createMemoryRouter(
-    [{ ErrorBoundary: RouteError, children: [{ path: "boom", ...child }] }],
-    { basename, initialEntries: ["/manage/boom"] },
-  );
+async function renderTree(tree: RouteObject[]) {
+  const router = createMemoryRouter(tree, {
+    basename,
+    initialEntries: ["/manage/boom"],
+  });
   return render(<RouterProvider router={router} />);
 }
 
+// The production routes with a screen at /manage/boom inside the layout
+// that throws while rendering.
+function withThrowingScreen(route: RouteObject): RouteObject {
+  if (route.index) {
+    return route;
+  }
+  if (route.Component === Layout) {
+    return {
+      ...route,
+      children: [{ path: "boom", Component: Boom }, ...(route.children ?? [])],
+    };
+  }
+  return { ...route, children: route.children?.map(withThrowingScreen) };
+}
+
 describe("RouteError", () => {
-  test("an error thrown while rendering shows the error screen", async () => {
-    const screen = await renderWithError({ Component: Boom });
+  test("an error thrown by a screen shows the error screen without the header", async () => {
+    const screen = await renderTree(routes.map(withThrowingScreen));
 
     await expect
       .element(
@@ -37,15 +53,27 @@ describe("RouteError", () => {
       .element(screen.getByRole("navigation"))
       .not.toBeInTheDocument();
     await expect.element(screen.getByText("boom")).not.toBeInTheDocument();
+    // An error response would mean the throwing screen was never matched.
+    await expect
+      .element(screen.getByText("404 Not Found"))
+      .not.toBeInTheDocument();
   });
 
   test("an error response shows its status", async () => {
-    const screen = await renderWithError({
-      loader: () => {
-        throw data("Not Found", { status: 404, statusText: "Not Found" });
+    const screen = await renderTree([
+      {
+        ErrorBoundary: RouteError,
+        children: [
+          {
+            path: "boom",
+            loader: () => {
+              throw data("Not Found", { status: 404, statusText: "Not Found" });
+            },
+            Component: Unreachable,
+          },
+        ],
       },
-      Component: Unreachable,
-    });
+    ]);
 
     await expect.element(screen.getByText("404 Not Found")).toBeVisible();
   });
