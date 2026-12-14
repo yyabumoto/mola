@@ -11,7 +11,8 @@
       "*.json",
       "*.jsonc",
       "!worker-configuration.d.ts",
-      "!package-lock.json"
+      "!package-lock.json",
+      "!!.claude"
     ]
   },
   "formatter": {
