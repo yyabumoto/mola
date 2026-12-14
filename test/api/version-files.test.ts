@@ -343,10 +343,8 @@ describe("GET /artifacts/<id>/versions/<n>/file", () => {
       "sandbox; default-src 'none'",
     );
     expect(response.headers.get("Cache-Control")).toBe("no-store");
-    // Not set by the handler: the runtime sets it from the FixedLengthStream.
-    expect(response.headers.get("Content-Length")).toBe(
-      String(new TextEncoder().encode(text).byteLength),
-    );
+    // Content-Length is added by the runtime when the response is sent, so
+    // the end-to-end tests check it over HTTP (e2e/api.spec.ts).
     await response.arrayBuffer();
   });
 
