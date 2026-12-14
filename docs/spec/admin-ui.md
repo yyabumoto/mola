@@ -223,7 +223,7 @@ The API (`e2e/api.spec.ts`), with the expected values written from [api.md](api.
 - A request without a session gets `401 unauthenticated`.
 - A form-type request (`Content-Type: text/plain`) with `Sec-Fetch-Site: cross-site` and an `Origin` of another site gets `403 cross_origin_request`.
 - Every error response has the body in [Errors](api.md#errors).
-- No response has an `Access-Control-Allow-*` header. Besides every response of the tests above, this is checked on a CORS preflight from another origin, without and with a session cookie, and on a JSON request from another site. A preflight without a session gets `401 unauthenticated`, and the JSON request succeeds, because JSON requests are protected by the preflight rather than by the origin check.
+- No response has an `Access-Control-Allow-*` header. Besides every response of the tests above, this is checked on a CORS preflight from another origin, without and with a session cookie, and on a JSON request from another site. A preflight without a session gets `401 unauthenticated`, a preflight with a session gets `405 method_not_allowed`, and the JSON request succeeds, because JSON requests are protected by the preflight rather than by the origin check.
 
 How the tests run:
 
