@@ -28,4 +28,5 @@ export default defineConfig({
     reuseExistingServer: false,
     timeout: 120_000,
   },
+  globalSetup: "./e2e/global-setup.ts",
 });
