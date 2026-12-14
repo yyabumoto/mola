@@ -196,7 +196,27 @@ async function listAll(bucket: R2Bucket, prefix: string): Promise<R2Object[]> {
   }
 }
 
-/** Lists every file of a version, in key order. Empty when the version has no files. */
+/** Compares two strings by their UTF-8 bytes, which is the order of their code points. */
+function compareUtf8(a: string, b: string): number {
+  // The default string comparison uses UTF-16 code units, which puts
+  // characters above U+FFFF before U+E000 to U+FFFF.
+  const left = [...a];
+  const right = [...b];
+  const length = Math.min(left.length, right.length);
+  for (let i = 0; i < length; i++) {
+    const difference =
+      (left[i].codePointAt(0) as number) - (right[i].codePointAt(0) as number);
+    if (difference !== 0) {
+      return difference;
+    }
+  }
+  return left.length - right.length;
+}
+
+/**
+ * Lists every file of a version, in ascending order of the UTF-8 bytes of
+ * their paths. Empty when the version has no files.
+ */
 export async function listVersionFiles(
   bucket: R2Bucket,
   artifactId: string,
@@ -206,10 +226,13 @@ export async function listVersionFiles(
   assertVersion(version);
   const prefix = versionPrefix(artifactId, version);
   const objects = await listAll(bucket, prefix);
-  return objects.map((object) => ({
-    path: object.key.slice(prefix.length),
-    size: object.size,
-  }));
+  // R2 documents its list order only as lexicographic, not as byte order.
+  return objects
+    .map((object) => ({
+      path: object.key.slice(prefix.length),
+      size: object.size,
+    }))
+    .sort((a, b) => compareUtf8(a.path, b.path));
 }
 
 // R2 delete() accepts at most 1,000 keys per call.

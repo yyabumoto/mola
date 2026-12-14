@@ -434,6 +434,28 @@ describe("listVersionFiles", () => {
     ]);
   });
 
+  it("returns the files in ascending order of the UTF-8 bytes of their paths", async () => {
+    const id = randomArtifactId();
+    await storeTestVersion(id, 1, [
+      { path: "😀.txt", body: "x" },
+      { path: "～.txt", body: "x" },
+      INDEX,
+      { path: "assets/app.js", body: "x" },
+    ]);
+    const expected = ["assets/app.js", "index.html", "～.txt", "😀.txt"];
+    const files = await listVersionFiles(env.BUCKET, id, 1);
+    expect(files.map((file) => file.path)).toEqual(expected);
+
+    const reversed = wrapBucket({
+      list: async (options) => {
+        const page = await env.BUCKET.list(options);
+        return { ...page, objects: [...page.objects].reverse() };
+      },
+    });
+    const sorted = await listVersionFiles(reversed, id, 1);
+    expect(sorted.map((file) => file.path)).toEqual(expected);
+  });
+
   it("returns nothing for a version with no files or with deleted files", async () => {
     const id = randomArtifactId();
     await storeTestVersion(id, 1, [INDEX]);
