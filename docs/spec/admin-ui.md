@@ -8,7 +8,7 @@ The admin UI is where the administrator manages artifacts. It is a single-page a
 |---|---|
 | Rendering | Static SPA served as static files. Every read and write goes through the registry API. |
 | UI library | React |
-| Routing and data loading | React Router in SPA (data router) mode; `loader`s read from the API, `action`s write to it. No separate data-fetching library. |
+| Routing and data loading | React Router in SPA (data router) mode; `loader`s read from the API, `action`s write to it, through the API client ([API client](#api-client)). No separate data-fetching library. |
 | Styling | Hand-written CSS with CSS custom properties. No CSS framework. |
 | Language | English only |
 | Color scheme | Follows the OS (`prefers-color-scheme`), no toggle |
@@ -78,6 +78,8 @@ admin-ui/
     main.tsx        Entry: creates the router and imports the stylesheet
     routes.tsx      Route definitions and the basename
     Layout.tsx      Common layout
+    api.ts          API client
+    returnTarget.ts Return target after signing in
     screens/        One component per screen
     styles.css      The stylesheet
   tsconfig.json     Type checking with the DOM and JSX
@@ -87,7 +89,7 @@ dist/               Build output, not in git
 
 - `npm run build` builds the SPA with Vite into `dist/`. Vite's `base` is `/manage/`, so the HTML refers to `/manage/assets/...`, and the files are written to the top of `dist/`.
 - `build.assetsInlineLimit` is `0`. By default Vite inlines small images and fonts as `data:` URIs, which the Content-Security-Policy refuses. Every asset is a hashed file under `/manage/assets/` instead, and is cached as immutable.
-- The SPA is kept outside `src/`, which is type checked with the Worker's types and has no DOM. `npm run typecheck` checks `admin-ui/` with its own `tsconfig.json`, and `npm run lint` covers `admin-ui/`.
+- The SPA is kept outside `src/`, which is type checked with the Worker's types and has no DOM. `npm run typecheck` checks `admin-ui/` with its own `tsconfig.json`, and `npm run lint` covers `admin-ui/`. The admin UI reads the Worker's types only with type-only imports, which the build removes; type checking it with its own `tsconfig.json` also checks the Worker files it imports.
 - `npm run dev` builds the SPA before starting `wrangler dev`, which serves the built files.
 
 ## Screens and routes
@@ -114,6 +116,53 @@ The SPA uses React Router in data mode (`createBrowserRouter`) with the basename
 | Sign in is a sibling of the layout route, not a child | Whether a screen has the common header is decided by the route tree, so no screen has to look at the path to hide the header. |
 | Page not found is a `*` route inside the layout | It is shown with the common header. Because the `*` route matches every unknown path under the basename, an unknown path never reaches the error screen, which only handles errors. |
 | One error screen, above the layout | It also catches an error thrown by the layout itself. Without any error screen, React Router shows its own, which sets inline styles through React `style` props and shows the error message and the stack trace. |
+
+## API client
+
+Every `loader` and `action` calls the registry API through the client in `admin-ui/src/api.ts`, and through nothing else.
+
+- `apiRequest(request, path, init)` sends the request to `/api/v1<path>` as a relative URL, so it goes to the registry's own origin, which `connect-src 'self'` allows. It sends `credentials: "same-origin"`, `Accept: application/json` and the route's `request.signal`, so a navigation that is interrupted cancels the request. A JSON body is sent with `Content-Type: application/json`; a file upload sends the file as the body. A request to the same origin carries `Sec-Fetch-Site: same-origin`, which the origin check of state-changing requests accepts ([Authentication and request checks](api.md#authentication-and-request-checks)).
+- `apiJson(request, path, init)` returns the body of a successful response as JSON, or `undefined` for `204 No Content`.
+- The caller builds the query string with `URLSearchParams`, including the `path` parameter of the file endpoints ([File paths in URLs](api.md#file-paths-in-urls)).
+
+### Errors
+
+Every failure, except `401`, is thrown as one `ApiError` with `status`, `code`, `message` and `field`:
+
+| Response | `ApiError` |
+|---|---|
+| An error response with the body in [Errors](api.md#errors) and a code listed there | Its status, `error.code`, `error.message` and `error.field` |
+| Any other error response, including a body that is not JSON, not in that form or with a code that is not listed | Its status and `internal_error` ([Errors](api.md#errors)) |
+| A successful response read with `apiJson` whose body is not JSON | Its status and `internal_error`. The shape of a JSON body is not checked. |
+| No response, because the network or the registry could not be reached | Status `0` and `network_error` |
+
+- A request cancelled by its `request.signal` is not turned into an `ApiError`: React Router discards the result of a cancelled navigation.
+- The client keeps the codes of [Errors](api.md#errors) in a list and treats a code that is not in it as `internal_error`. The registry and the admin UI are deployed together, and the type check fails when the list differs from the codes the Worker answers with (its `ApiErrorCode` type, read by the admin UI with a type-only import that the build removes), so a code is added to both in the same change.
+- A `loader` lets an `ApiError` it does not handle reach the error screen. An `action` returns the errors the form shows, such as `invalid_field` with its `field`, as its result. It catches only `ApiError` (`error instanceof ApiError`) and throws anything else again: on `401` the client throws a redirect `Response`, and an action that returns it inside its result stays on the screen instead of going to Sign in.
+
+### Signing in again
+
+When the API answers `401`, the client throws a React Router `redirect` to `/manage/sign-in?returnTo=<path>`, where `<path>` is the path and query of the request of the route whose `loader` or `action` called the API, starting with `/manage/`. The fragment is not kept.
+
+- A `401` from an `action` leads to Sign in with a `GET`, and what the form was sending is not kept.
+- When the `loader` or `action` is called by a fetcher, `<path>` is the route the fetcher called, not the screen the administrator is on, because a `loader` or `action` is not told which screen called it. A screen that should be opened again after signing in calls an `action` on its own route.
+
+`readReturnTarget(searchParams)` in `admin-ui/src/returnTarget.ts` gives the place to go after signing in. When `returnTo` passes the rule below, it returns that path without the basename (`/manage/artifacts/abc` gives `/artifacts/abc`); otherwise it returns `/`, which is Artifacts. The value has the form React Router's `redirect`, `navigate` and `Link` take under the basename `/manage/`, the same form as the redirect to Sign in. Signing in goes to this value, so the parameter cannot send the administrator to another site or to a path outside the admin UI (an open redirect). The rule accepts only the exact form a URL parser gives, so that the value is used as it is, never after a parser has changed it:
+
+1. The value has no control characters (U+0000 to U+001F, U+007F to U+009F), no space and no backslash.
+2. It starts with `/manage/`, with that case.
+3. Parsed as a URL relative to a fixed origin, it stays on that origin, and its path and query, without a fragment, are exactly the value. Dot segments (also written `%2e`), characters a parser removes or encodes (tabs, line feeds, non-ASCII characters), an empty query (`?`) and a fragment change the parsed form, so they are refused.
+4. Its path has no empty segment (`//`). Removing the basename from such a path would leave a value that starts with `//`, which browsers and React Router's `redirect` read as a URL on another host.
+5. Its path is not the Sign in screen.
+
+Percent-encoded characters such as `%2F` and `%5C` are accepted: the parser keeps them encoded inside one segment, so they stay a path under `/manage/`.
+
+## Sign in
+
+The Sign in screen has a primary button, "Sign in with a passkey", for daily sign-in, and a secondary link, "Sign in with Google", described as being for first-time setup and recovery ([Authentication](overview.md#authentication)).
+
+- The button has no action, and the link points to the Sign in screen itself, keeping its query. Both carry `aria-disabled="true"`, so they stay focusable and assistive technology announces them as unavailable.
+- The primary button uses `--color-accent` and `--color-on-accent`.
 
 ## Common layout
 
@@ -198,6 +247,7 @@ The SPA is served from the static assets of the same Worker ([Static Assets](htt
 - Admin UI tests are `admin-ui/src/**/*.test.tsx`, next to the files they test, and render components with `vitest-browser-react`.
 - End-to-end tests are `e2e/*.spec.ts`, configured in `playwright.config.ts`.
 - Screen and route tests render the routes of `routes.tsx` with `createMemoryRouter` at a given path, with the stylesheet loaded, and check the screen, the common header and the not-found screen. They use the production route definitions and basename rather than `createRoutesStub`, which React Router intends for unit tests of reusable components, so the route tree itself is tested. Phone width is checked with `page.viewport`, the dark scheme by emulating `prefers-color-scheme` through the Chrome DevTools Protocol (`cdp()`).
+- Tests of loaders and actions replace `fetch` with `vi.spyOn` and render the production route tree with an added route, so the redirect to Sign in is checked through the router.
 - In the development containers, the browser tests run in the `browser` service, which uses the Playwright image: `docker compose run --rm browser npm ci`, then `docker compose run --rm browser npm test` or `npm run test:e2e`. The `app` service has no browser and runs `npm run test:worker`. The two services keep separate `node_modules` volumes, because they run as different users on different images.
 
 ### End-to-end tests
