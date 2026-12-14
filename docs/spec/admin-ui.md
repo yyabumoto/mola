@@ -177,7 +177,7 @@ The SPA is served from the static assets of the same Worker ([Static Assets](htt
 |---|---|---|
 | Worker | Vitest with the Cloudflare workers pool | API, `/artifact/`, `/raw/` and the database |
 | Admin UI screens and components | Vitest browser mode, with Playwright running Chromium | Screens and components in a real browser (DOM, iframes, CSS) |
-| End to end | Playwright | The built SPA served by `wrangler dev`, opened in Chromium |
+| End to end | Playwright | The built SPA served by `wrangler dev`, opened in Chromium, and the API called over HTTP |
 
 - The Worker tests and the admin UI tests are two projects in `vitest.config.ts`, `worker` and `admin-ui`, and `npm test` runs both. The Worker tests call the Worker directly and do not pass through the static assets.
 - Vitest browser mode and the Playwright end-to-end tests use the same Chromium: the one in the official Playwright Docker image, whose version matches the `playwright` and `@playwright/test` packages. Browsers are not downloaded with `npx playwright install`.
@@ -191,7 +191,7 @@ The SPA is served from the static assets of the same Worker ([Static Assets](htt
 | `npm test` | Both Vitest projects. Needs Chromium. |
 | `npm run test:worker` | The Worker tests only. Needs no browser. |
 | `npm run test:admin-ui` | The admin UI tests only. |
-| `npm run test:e2e` | The end-to-end tests in `e2e/`. Builds the SPA, starts `wrangler dev` on `127.0.0.1:8787` and runs the tests against it. |
+| `npm run test:e2e` | The end-to-end tests in `e2e/`. Builds the SPA, starts `wrangler dev` on a fresh local state on `127.0.0.1:8787` and runs the tests against it ([End-to-end tests](#end-to-end-tests)). |
 | `npm run check:build` | The check of the build output in `dist/` ([Check of the build output](#check-of-the-build-output)). |
 | `npm run test:check-build` | The tests of that check. |
 
@@ -202,7 +202,9 @@ The SPA is served from the static assets of the same Worker ([Static Assets](htt
 
 ### End-to-end tests
 
-The end-to-end tests check what the Worker tests cannot reach: the admin UI and the static asset routing as a browser gets them.
+The end-to-end tests check what the Worker tests cannot reach: the admin UI and the static asset routing as a browser gets them, and the API along the path a client's request takes (HTTP, the static asset routing, the Worker, the local D1 and R2).
+
+The admin UI and the static assets:
 
 - `/manage/` and a deep path under it load the SPA with the headers in [Response headers](#response-headers), the SPA's script renders the screen for the path, and the page logs no CSP violation. Violations are collected from the `securitypolicyviolation` event and from the console; a test injects an inline style to show that a violation is detected.
 - A `fetch` from the page for a path under `/manage/` that is not a built file gets `index.html` with the same headers.
@@ -212,6 +214,22 @@ The end-to-end tests check what the Worker tests cannot reach: the admin UI and 
 - Navigations to `/api/v1/...`, `/artifact/...` and `/raw/...` are answered by the Worker, without the SPA's `index.html` or the `/manage/` headers.
 
 The expected header values are written in the tests from this document, not read from `_headers`, so a wrong change to `_headers` fails the tests.
+
+The API (`e2e/api.spec.ts`), with the expected values written from [api.md](api.md):
+
+- An artifact is created, a version is started, two files are uploaded and the version is registered; the artifact is then read and found in the list of artifacts.
+- A passkey session changes the visibility, deletes a version and deletes the artifact. A session started with OIDC gets `403 passkey_required` for the same requests, and the artifact stays as it was.
+- A request without a session gets `401 unauthenticated`.
+- A form-type request (`Content-Type: text/plain`) with `Sec-Fetch-Site: cross-site` and an `Origin` of another site gets `403 cross_origin_request`.
+- Every error response has the body in [Errors](api.md#errors).
+- No response has an `Access-Control-Allow-*` header. Besides every response of the tests above, this is checked on a CORS preflight from another origin, without and with a session cookie, and on a JSON request from another site. A preflight without a session gets `401 unauthenticated`, and the JSON request succeeds, because JSON requests are protected by the preflight rather than by the origin check.
+
+How the tests run:
+
+- **Local state**: each run removes `.wrangler/e2e-state`, applies the migrations to it with `wrangler d1 migrations apply DB --local --persist-to .wrangler/e2e-state`, and starts `wrangler dev --persist-to .wrangler/e2e-state`. Every run starts with the migrated schema, no rows and an empty R2. The state is kept after the run so it can be inspected. The `.wrangler/state` used by `npm run dev` is neither read nor written.
+- **Sessions**: there is no sign-in yet, so the Playwright global setup (`e2e/global-setup.ts`) writes one passkey session row and one OIDC session row into the local D1 with a single `wrangler d1 execute DB --local --persist-to .wrangler/e2e-state`, and passes their IDs to the tests in environment variables. The Worker has no endpoint or switch for tests. The rows are written once, before any test, because two writes from separate processes at the same time can fail on the SQLite lock.
+- **Requests**: `__Host-session` has `Secure`, so the browser does not keep it on `http://127.0.0.1`. The API tests use Playwright's API request context instead of the browser and set the `Cookie` header themselves, with `Sec-Fetch-Site: same-origin` as the admin UI's browser sends it.
+- **Parallel runs**: the test files share the local D1 and R2, so each test creates its own artifacts and looks only at them.
 
 ### Check of the build output
 
