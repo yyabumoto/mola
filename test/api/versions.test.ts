@@ -712,11 +712,16 @@ describe("methods and paths", () => {
     await expectError(response, 405, "method_not_allowed");
   });
 
-  it.each([
-    `/artifacts/${id}/pending-versions/1/preview`,
-    `/artifacts/${id}/versions/1/files`,
-  ])("answers POST %s with 404", async (path) => {
-    await expectError(await request("POST", path, headers()), 404, "not_found");
+  it("answers POST to a path that matches no endpoint with 404", async () => {
+    await expectError(
+      await request(
+        "POST",
+        `/artifacts/${id}/pending-versions/1/preview`,
+        headers(),
+      ),
+      404,
+      "not_found",
+    );
   });
 
   it("answers a cookie-less request to an unknown path with 401", async () => {

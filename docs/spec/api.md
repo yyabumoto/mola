@@ -506,6 +506,8 @@ Response: `200 OK`:
 
 Files are in ascending order of the UTF-8 bytes of their paths.
 
+If the version is deleted while its files are being listed, the request is answered with `404 not_found`; a list is never cut short.
+
 Errors: `404 not_found`.
 
 #### Download a file

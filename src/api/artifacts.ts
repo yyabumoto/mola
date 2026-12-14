@@ -13,6 +13,7 @@ import { updateVersionNote } from "../db/versions";
 import { MAX_VERSION_BYTES, MAX_VERSION_FILES } from "../limits";
 import { deleteArtifact, deleteVersion } from "../services/deletion";
 import {
+  listRegisteredVersionFiles,
   registerPendingVersion,
   startVersion,
   uploadVersionFile,
@@ -375,5 +376,23 @@ artifacts.delete("/:id/versions/:n", passkeyOnly, async (c) => {
 });
 
 artifacts.all("/:id/versions/:n", methodNotAllowed(["PATCH", "DELETE"]));
+
+artifacts.get("/:id/versions/:n/files", async (c) => {
+  const id = artifactIdParam(c);
+  const number = versionNumberParam(c, "n");
+  parseQuery(c, []);
+  const result = await listRegisteredVersionFiles(
+    c.env.DB,
+    c.env.BUCKET,
+    id,
+    number,
+  );
+  if (!result.ok) {
+    throw refusal(result.reason);
+  }
+  return c.json({ number, files: result.files });
+});
+
+artifacts.all("/:id/versions/:n/files", methodNotAllowed(["GET", "HEAD"]));
 
 export default artifacts;

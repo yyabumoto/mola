@@ -20,6 +20,7 @@ import {
   deleteVersionMarker,
   type FileEntry,
   getFile,
+  listVersionFiles,
   putVersionFile,
 } from "../storage/bundles";
 
@@ -208,4 +209,33 @@ export async function registerPendingVersion(
     fileCount: state.fileCount,
     title,
   });
+}
+
+export type ListRegisteredVersionFilesResult =
+  | { ok: true; files: FileEntry[] }
+  | { ok: false; reason: "not-found" };
+
+/**
+ * Lists the files of a registered version in ascending order of the UTF-8
+ * bytes of their paths. Reads the database before and after listing R2.
+ */
+export async function listRegisteredVersionFiles(
+  db: D1Database,
+  bucket: R2Bucket,
+  artifactId: string,
+  number: number,
+): Promise<ListRegisteredVersionFilesResult> {
+  // Read first as well, so that R2 is never listed for a number that is not
+  // registered, and a pending version whose files are still being uploaded
+  // is not listed before it is registered.
+  if ((await getVersionNumberState(db, artifactId, number)) !== "registered") {
+    return { ok: false, reason: "not-found" };
+  }
+  const files = await listVersionFiles(bucket, artifactId, number);
+  // A deletion removes the row before any file. If the row is still there,
+  // no file had been deleted when the list ended, so the list is complete.
+  if ((await getVersionNumberState(db, artifactId, number)) !== "registered") {
+    return { ok: false, reason: "not-found" };
+  }
+  return { ok: true, files };
 }
