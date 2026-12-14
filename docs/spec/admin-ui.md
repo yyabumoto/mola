@@ -75,6 +75,11 @@ admin-ui/
   index.html        Vite entry point
   public/_headers   Response header rules, copied to dist/_headers
   src/              SPA source (TypeScript and React), with the component tests next to the files they test (*.test.tsx)
+    main.tsx        Entry: creates the router and imports the stylesheet
+    routes.tsx      Route definitions and the basename
+    Layout.tsx      Common layout
+    screens/        One component per screen
+    styles.css      The stylesheet
   tsconfig.json     Type checking with the DOM and JSX
   vite.config.ts
 dist/               Build output, not in git
@@ -84,6 +89,70 @@ dist/               Build output, not in git
 - `build.assetsInlineLimit` is `0`. By default Vite inlines small images and fonts as `data:` URIs, which the Content-Security-Policy refuses. Every asset is a hashed file under `/manage/assets/` instead, and is cached as immutable.
 - The SPA is kept outside `src/`, which is type checked with the Worker's types and has no DOM. `npm run typecheck` checks `admin-ui/` with its own `tsconfig.json`, and `npm run lint` covers `admin-ui/`.
 - `npm run dev` builds the SPA before starting `wrangler dev`, which serves the built files.
+
+## Screens and routes
+
+The SPA uses React Router in data mode (`createBrowserRouter`) with the basename `/manage/`. The route definitions are in `admin-ui/src/routes.tsx`; the tests build a router from the same definitions with `createMemoryRouter`.
+
+| Path | Screen | Common header |
+|---|---|---|
+| `/manage/sign-in` | Sign in | No |
+| `/manage/` | Artifacts | Yes |
+| `/manage/artifacts/new` | New artifact | Yes |
+| `/manage/artifacts/:id` | Artifact detail | Yes |
+| `/manage/artifacts/:id/versions/new` | New version | Yes |
+| `/manage/settings/passkeys` | Passkeys | Yes |
+| Any other path under `/manage/` | Page not found | Yes |
+
+- A trailing slash is ignored, so `/manage/artifacts/new/` opens New artifact.
+- Page not found has a link to Artifacts. The server answers every path under `/manage/` with `index.html` and status 200 ([URLs](#urls)), so the status does not tell an unknown path.
+- An error thrown while a screen is rendered, or by a route's `loader` or `action`, is shown by one error screen above every route, without the common header: "Something went wrong", the status of an error response, and a link to Artifacts. It shows neither the error message nor the stack trace.
+
+| Decision | Why |
+|---|---|
+| The basename is `/manage/`, with the trailing slash | The link to Artifacts is then `/manage/`, the URL the server serves the SPA at and the same as Vite's `base`. With `/manage` the link and the address bar would be `/manage`, which the server redirects to `/manage/` with a 307 on every reload. `/manage` itself is never rendered by the SPA, because the server always redirects it. |
+| Sign in is a sibling of the layout route, not a child | Whether a screen has the common header is decided by the route tree, so no screen has to look at the path to hide the header. |
+| Page not found is a `*` route inside the layout | It is shown with the common header. Because the `*` route matches every unknown path under the basename, an unknown path never reaches the error screen, which only handles errors. |
+| One error screen, above the layout | It also catches an error thrown by the layout itself. Without any error screen, React Router shows its own, which sets inline styles through React `style` props and shows the error message and the stack trace. |
+
+## Common layout
+
+Every screen except Sign in is rendered inside the common layout: a header, then the screen in `<main>`.
+
+- The header has a navigation (`Main`) with links to Artifacts and Passkeys, and a Sign out button.
+- The link to the current screen has `aria-current="page"`. Artifacts is current only on `/manage/`.
+
+## Theme
+
+The styles are one hand-written stylesheet, `admin-ui/src/styles.css`, imported by the entry module. Vite writes it as a hashed file under `/manage/assets/` and links it from `index.html`, so it is allowed by `style-src 'self'`. The SPA uses no `<style>` elements, `style` attributes or React `style` props, and no images or fonts of its own.
+
+- Colors, spacing and type are CSS custom properties on `:root`. The colors have a light and a dark value; the dark values apply under `@media (prefers-color-scheme: dark)`, so the admin UI follows the OS color scheme. There is no toggle.
+- `:root` has `color-scheme: light dark`, so form controls and scrollbars follow the same scheme.
+- Text, links and button labels have a contrast ratio of at least 4.5:1 against their background in both schemes.
+
+| Property | Use |
+|---|---|
+| `--color-background`, `--color-surface` | Page background; raised surfaces such as the header |
+| `--color-text`, `--color-text-muted` | Body text; secondary text |
+| `--color-border` | Rules and control borders |
+| `--color-link` | Links |
+| `--color-accent`, `--color-on-accent` | Background and label of primary buttons |
+| `--color-danger` | Destructive actions and errors |
+| `--color-focus` | Focus outline |
+| `--space-1` to `--space-8` | Spacing; `--space-<n>` is `n × 0.25rem` |
+| `--font-family`, `--font-family-mono` | The system UI font; the system monospace font |
+| `--font-size-small`, `--font-size-base`, `--font-size-heading` | Font sizes |
+| `--line-height`, `--line-height-heading` | Line heights |
+| `--radius` | Corner radius |
+| `--content-width` | Maximum width of `<main>` |
+| `--tap-size` | Minimum height of links in the header and of buttons (44px) |
+
+### Phone width
+
+The admin UI is designed for desktop first. The common header and Artifacts also work at phone width (375px):
+
+- The header and its navigation wrap instead of overflowing, and long words such as IDs and URLs break, so the page never scrolls sideways. This needs no media queries: the same rules hold from desktop down to 320px.
+- Links in the header and buttons are at least `--tap-size` (44px) high, the target size of WCAG 2.5.5 (Target Size (Enhanced)), so they can be tapped.
 
 ## Serving on Cloudflare
 
@@ -128,13 +197,14 @@ The SPA is served from the static assets of the same Worker ([Static Assets](htt
 
 - Admin UI tests are `admin-ui/src/**/*.test.tsx`, next to the files they test, and render components with `vitest-browser-react`.
 - End-to-end tests are `e2e/*.spec.ts`, configured in `playwright.config.ts`.
+- Screen and route tests render the routes of `routes.tsx` with `createMemoryRouter` at a given path, with the stylesheet loaded, and check the screen, the common header and the not-found screen. They use the production route definitions and basename rather than `createRoutesStub`, which React Router intends for unit tests of reusable components, so the route tree itself is tested. Phone width is checked with `page.viewport`, the dark scheme by emulating `prefers-color-scheme` through the Chrome DevTools Protocol (`cdp()`).
 - In the development containers, the browser tests run in the `browser` service, which uses the Playwright image: `docker compose run --rm browser npm ci`, then `docker compose run --rm browser npm test` or `npm run test:e2e`. The `app` service has no browser and runs `npm run test:worker`. The two services keep separate `node_modules` volumes, because they run as different users on different images.
 
 ### End-to-end tests
 
 The end-to-end tests check what the Worker tests cannot reach: the admin UI and the static asset routing as a browser gets them.
 
-- `/manage/` and a deep path under it load the SPA with the headers in [Response headers](#response-headers), and the page logs no CSP violation. Violations are collected from the `securitypolicyviolation` event and from the console; a test injects an inline style to show that a violation is detected.
+- `/manage/` and a deep path under it load the SPA with the headers in [Response headers](#response-headers), the SPA's script renders the screen for the path, and the page logs no CSP violation. Violations are collected from the `securitypolicyviolation` event and from the console; a test injects an inline style to show that a violation is detected.
 - A `fetch` from the page for a path under `/manage/` that is not a built file gets `index.html` with the same headers.
 - `/manage` and `/manage/index.html` are `307` redirects to `/manage/` with the same headers.
 - The hashed files under `/manage/assets/`, found in `index.html`, carry only `Cache-Control: public, max-age=31536000, immutable`.
