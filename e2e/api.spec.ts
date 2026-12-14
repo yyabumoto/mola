@@ -314,11 +314,13 @@ test("requests from another origin get no header that allows CORS", async ({
     401,
     "unauthenticated",
   );
-  // The status of a preflight with a session differs between docs/spec/api.md
-  // and the implementation, so only the headers are checked (by send).
-  await send(request, "OPTIONS", `/artifacts/${id}/visibility`, {
-    headers: { ...preflight, Cookie: cookie },
-  });
+  await expectError(
+    await send(request, "OPTIONS", `/artifacts/${id}/visibility`, {
+      headers: { ...preflight, Cookie: cookie },
+    }),
+    405,
+    "method_not_allowed",
+  );
 
   // JSON requests are not checked for their origin: a browser sends them
   // only after a preflight, which the responses above do not allow.
