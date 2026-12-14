@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { page } from "vitest/browser";
 import { renderAt } from "./testing";
 
 describe("Layout", () => {
@@ -61,5 +62,27 @@ describe("Layout", () => {
       .element(screen.getByRole("heading", { level: 1, name: "Passkeys" }))
       .toBeVisible();
     expect(router.state.location.pathname).toBe("/manage/settings/passkeys");
+  });
+
+  // Last in the file: the viewport size stays for the tests after it.
+  test("the header fits and can be tapped at phone width", async () => {
+    await page.viewport(375, 667);
+    const { screen } = await renderAt("/manage/");
+    await expect
+      .element(screen.getByRole("heading", { level: 1, name: "Artifacts" }))
+      .toBeVisible();
+
+    const root = document.documentElement;
+    expect(root.scrollWidth).toBeLessThanOrEqual(root.clientWidth);
+    for (const target of [
+      screen.getByRole("link", { name: "Artifacts" }),
+      screen.getByRole("link", { name: "Passkeys" }),
+      screen.getByRole("button", { name: "Sign out" }),
+    ]) {
+      const rect = target.element().getBoundingClientRect();
+      expect(rect.left).toBeGreaterThanOrEqual(0);
+      expect(rect.right).toBeLessThanOrEqual(root.clientWidth);
+      expect(rect.height).toBeGreaterThanOrEqual(44);
+    }
   });
 });

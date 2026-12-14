@@ -1,3 +1,4 @@
+import "./styles.css";
 import { createMemoryRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { render } from "vitest-browser-react";
