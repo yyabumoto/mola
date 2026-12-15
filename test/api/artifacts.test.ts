@@ -215,6 +215,20 @@ describe("origin check", () => {
     },
   );
 
+  it("answers a session from another site with text/ping, the body of <a ping>, with 403", async () => {
+    const response = await request(
+      "POST",
+      "/artifacts",
+      {
+        Cookie: `__Host-session=${session}`,
+        "Sec-Fetch-Site": "cross-site",
+        "Content-Type": "text/ping",
+      },
+      "PING",
+    );
+    await expectError(response, 403, "cross_origin_request");
+  });
+
   it("leaves application/json to the CORS preflight", async () => {
     const response = await create(
       { title: "A" },
